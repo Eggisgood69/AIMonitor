@@ -85,10 +85,31 @@ $appWins = @{}      # 桌面 App -> 看過的主視窗 handle（視窗隱藏後�
 $tracked = @{}      # 瀏覽器視窗 hwnd -> $true（前景過的視窗，切走後仍持續追蹤，才能偵測到「背景完成」）
 $omni = @{}         # 瀏覽器視窗 hwnd -> 網址列元素（快取，避免每次搜尋整個畫面）
 
-function Get-ButtonNames([IntPtr]$hwnd) {
+# Claude App 自己的畫面 = 視窗裡最大的 claude.ai 網頁：App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組「Claude / Code」模式按鈕、
+# 側邊欄、停止鈕，混進來會讀錯（2026-11-21 實測：兩組模式按鈕一組選 Code、一組選 Claude）。兩個都是 claude.ai，只能看大小：App 的佔滿整個視窗
+$docCond = New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+function Get-ClaudeRoot([IntPtr]$hwnd) {
+  $root = $UIA::FromHandle($hwnd)
+  $best = $null; $bestArea = 0
+  try {
+    foreach ($d in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)) {
+      try {
+        $u = [string]$d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if ($u -notmatch '^https://claude\.ai/') { continue }
+        $r = $d.Current.BoundingRectangle
+        $a = $r.Width * $r.Height
+        if ($a -gt $bestArea) { $best = $d; $bestArea = $a }
+      } catch {}
+    }
+  } catch {}
+  if ($best) { return $best }
+  return $root
+}
+
+function Get-ButtonNames([IntPtr]$hwnd, [string]$ai = '') {
   $names = New-Object System.Collections.Generic.List[string]
   try {
-    $root = $UIA::FromHandle($hwnd)
+    $root = if ($ai -eq 'claude') { Get-ClaudeRoot $hwnd } else { $UIA::FromHandle($hwnd) }
     $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
     foreach ($e in $els) {
       try {
@@ -231,7 +252,7 @@ function Update-ClaudeBg($wins, [bool]$focused, [string]$view, [long]$now, [bool
   $unread = @{}
   foreach ($p in $wins) {
     try {
-      $els = $UIA::FromHandle($p.MainWindowHandle).FindAll([System.Windows.Automation.TreeScope]::Descendants, $sideCond)
+      $els = (Get-ClaudeRoot $p.MainWindowHandle).FindAll([System.Windows.Automation.TreeScope]::Descendants, $sideCond)
       foreach ($e in $els) {
         $c = $e.Current
         $n = [string]$c.Name
@@ -462,7 +483,7 @@ function Scan {
     $diag.Add(("{0} App：行程 {1} 個、視窗 {2} 個" -f $a.ai, $procs.Count, $wins.Count))
     if ($wins.Count -eq 0) { if ($a.ai -eq 'claude') { $bg.Clear() } elseif ($a.ai -eq 'chatgpt') { $bgGpt.Clear() }; continue }
     $names = New-Object System.Collections.Generic.List[string]
-    foreach ($p in $wins) { $names.AddRange((Get-ButtonNames $p.MainWindowHandle)) }
+    foreach ($p in $wins) { $names.AddRange((Get-ButtonNames $p.MainWindowHandle $a.ai)) }
     $focused = [bool]($procs | Where-Object { $_.Id -eq $fgPid })
     $view = Get-View $names
     $side = @{ busy = $false; wait = $false }
@@ -529,7 +550,8 @@ function Get-StateJson {
     $list += [ordered]@{ key = $s.key; ai = $s.ai; focused = $s.focused; gen = $s.gen; genSince = $s.genSince;
                          review = $s.review; reviewSince = $s.reviewSince; finishedAt = $s.finishedAt; failed = [bool]$s.failed; msg = [string]$s.msg; view = [string]$s.view; hidden = [bool]$s.hidden; buttons = @($s.buttons) }
   }
-  return (ConvertTo-Json -InputObject ([ordered]@{ t = (Now-Ms); items = @($list); diag = $script:diagText; fg = $script:fgName; uia = [bool]$UIA }) -Depth 4 -Compress)
+  # cmode：Claude App 目前的模式（chat / code / 空白 = 讀不到），AIMonitor 用來判斷你是不是正看著某個聊天（claudechat.go）
+  return (ConvertTo-Json -InputObject ([ordered]@{ t = (Now-Ms); items = @($list); diag = $script:diagText; fg = $script:fgName; uia = [bool]$UIA; cmode = $script:claudeMode }) -Depth 4 -Compress)
 }
 
 # ---- 主迴圈 ----

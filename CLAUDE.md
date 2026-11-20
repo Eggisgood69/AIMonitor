@@ -39,6 +39,7 @@ windows/                   Go 程式（Windows only，WebView2）
   providers.js / providers_windows.go   ChatGPT（wham/usage）與 Gemini（gemini.google.com/usage）用量
   ui.js                    設定視窗（注入到 claude.ai 頁面上畫出來，因為要用 claude.ai 的登入 cookie 讀 Claude 用量）
   claudecode*.go           Claude Code hooks（http hook → 127.0.0.1:47322/cc）
+  claudechat*.go           Claude App 一般聊天的伺服器狀態（ui.js `__aimonConv` 讀 claude.ai 對話列表 → 併進偵測結果，見下面「Claude App 一般聊天」）
   anim.go / anim_windows.go   自訂動畫：動畫庫（%LOCALAPPDATA%\AIMonitor\anims，<id>.raw + <id>.json）、ffmpeg 轉檔、選檔視窗、傳給螢幕（serveScreen 裡的 animMaybeUpload）
   wifi.go / wifiscreen_windows.go   螢幕的 WiFi：設定指令（wscan / wifi / wforget）、沒插 USB 時用 TCP 連到螢幕（跟 USB 共用 serveScreen）
   codex.go                 Codex 對話紀錄（~/.codex/sessions 的 rollout-*.jsonl）→ cx:<id> 項目，跟 ChatGPT App 畫面項目配對去重
@@ -87,7 +88,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.17.3、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.18.0、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -330,6 +331,18 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   記著、不亮的項目也要照常送出（待命，`Emit-ClaudeBg`）：沒送的話 AIMonitor 會忘掉它，之後送來時已經是完成，被 state.go 當成「程式剛啟動時看到的舊完成」不亮（曾經「未讀回應」對到了卻沒亮）
   所以待在 Code 模式那段聊天的燈不亮（沒有資料）。畫面上就是那個對話時交給 app:claude 的停止鈕：側邊欄對正在看的對話常常晚好幾秒才標「執行中」（實測 7 秒）。判斷「畫面上的對話在跑」也要看停止鈕（`viewStop`）。
   看過「Claude，執行中」（`modeBusySeen`）就照舊相信模式按鈕（App 加回來的話自動恢復）。
+  **1.18.0 起用 claude.ai 伺服器的對話列表補上**（claudechat.go，2026-11-21 實測 App 6.6395；App 6.x 的 Code 模式一樣讀不到，每秒傾印比對過包含寫完那一刻）：
+  `GET /api/organizations/<org>/chat_conversations_v2?limit=30&offset=0&archived=false&consistency=eventual`（網頁自己用的；strong 實測一樣快），每個對話的 `last_settled_at`：
+  新對話生成中**沒有這個欄位**、寫完那一秒填上；續聊時 `updated_at` 先跳、`last_settled_at` 停在上次；用工具（Claude Docs）整段沒填；中途停止馬上填上。延遲約 2 秒。
+  `last_settled_at` 只到秒、`updated_at` 有微秒（寫完也可能差 1 秒）→ 不比大小，「結束」= 變成跟開始追蹤時不同的非空值。`last_read_at` 幾乎都等於結束時間（你沒在看也一樣），分不出看過沒，不用。
+  電腦時鐘實測比伺服器快 101 秒：時間只跟同一份回應比（`now` = Date 標頭）。
+  只在有理由時每 2 秒讀（畫面上的聊天在生成、monitor 記著的背景聊天最多 10 分鐘、追蹤中的還沒結束；`Observe` / `ShouldPoll`），讀主視窗網頁（設定視窗那個，能 await 綁定）的 `__aimonConv`，
+  組織用讀到額度的那個（`__aimonOrg`），只送 id / 標題 / 三個時間；連續 3 次讀不到（沒登入、斷網、欄位不見）就不用，回到 monitor 的結果。
+  開始追蹤要有本機佐證：App 畫面 20 秒內說同名的聊天在跑（停止鈕或側邊欄），續聊還要同名只有一個（改名、加星號、網頁版不會被當成生成）。
+  合併（`Merge`，在 mergedScan 最後）：同名的 monitor 背景項目換成伺服器的（等你允許的黃燈沿用 monitor 的）；你正看著它在跑時不送（app:claude 負責），看著已完成的送 focused（亮 8 秒）；
+  key 第一次送出時決定，改名不換（換 key 會被 state.go 當成新出現的舊完成）。對話從列表消失 3 次就丟。對話 ID 只在記憶體，紀錄只寫狀態碼。設定 `noChatSync` 關掉。
+  踩過：「欄位不見就停用」只檢查第一個對話 → 正在寫的新對話排第一、沒有 last_settled_at，一跑就停用（status -3）；改成任何一個有就算。
+  App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組模式按鈕、側邊欄、停止鈕（同一個視窗、另一個 Document）：monitor.ps1 只讀最大的那個 claude.ai Document（`Get-ClaudeRoot`，App 的佔滿視窗）；monitor 把模式送給 Go（`cmode`）判斷你是不是正看著那個聊天
   同一版的其他變化：側邊欄對話列是 Button > Group > [Text 標題, StatusBar 狀態]，按鈕名稱是「<標題> <狀態>[ 其他]」（例如「… 未讀回應 包含成品」，`Get-RowTitle` 從狀態那裡整段去掉才對得上標題列）；新對話標題列叫「New chat」、側邊欄叫「未命名」（`PLACEHOLDER_RE` 當成同一個），
   生成中途才改成自動標題（也可能一直沒改），「未命名」那列不見又沒有「未讀回應」= 改名，不算完成。切新對話時標題列依序是舊標題 →「新增工作階段」（沒有重新命名鈕）→ New chat → 新標題。
   背景對話跟畫面上的對話同名（實測兩個「台灣夜市美食介紹」）時不能只比標題：畫面上有停止鈕（3 秒內看過，`viewStopAt`）才是它、交給 app:claude；

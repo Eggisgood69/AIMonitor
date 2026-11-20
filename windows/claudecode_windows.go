@@ -100,7 +100,8 @@ func mergedScan(fromMonitor []Item) []Item {
 	if ext := extension.Items(); extEnabled() {
 		base = append(base, ext...)
 	}
-	return codex.Merge(base) // 加上 Codex 對話，拿掉跟它重複的 ChatGPT App 畫面項目
+	// 加上 Codex 對話，拿掉跟它重複的 ChatGPT App 畫面項目；Claude App 的背景聊天換成 claude.ai 伺服器的狀態（claudechat.go）
+	return claudeChats.Merge(codex.Merge(base))
 }
 
 // hook 事件進來時立刻更新螢幕（不用等下一次掃描）

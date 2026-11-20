@@ -28,7 +28,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.17.3"
+const version = "1.18.0"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -70,6 +70,8 @@ type Settings struct {
 	NoExtension bool `json:"noExtension"`
 	// 不要開機自動執行（設定頁的開關）。以前每次啟動都會把自己加回啟動清單，關掉也沒用
 	NoAutostart bool `json:"noAutostart"`
+	// 不要讀 claude.ai 的對話列表（預設會：Claude App 的聊天在跑時讀標題與時間，Code 模式下也看得到聊天狀態，claudechat*.go）
+	NoChatSync bool `json:"noChatSync"`
 	// 每塊螢幕自己的方向 / 亮度 / LED（screenset.go）；上面四項是沒設過的螢幕用的共用值
 	Screens map[string]*ScreenSet `json:"screens,omitempty"`
 	// AMOLED 主畫面 Clawd 位置的自訂動畫（anims 資料夾裡的 id），空的 = 原作者的 Clawd（anim*.go）
@@ -320,7 +322,7 @@ func signalNamed(n string) {
 
 // ---------------- 偵測程式（monitor.ps1）----------------
 
-func runMonitor(onScan func([]Item)) {
+func runMonitor(onScan func([]Item, string)) {
 	ps1 := filepath.Join(appDir, "monitor.ps1")
 	for {
 		os.WriteFile(ps1, monitorPS1, 0o644)
@@ -348,6 +350,7 @@ func runMonitor(onScan func([]Item)) {
 				Diag  string `json:"diag"`
 				FG    string `json:"fg"` // 前景視窗的行程名稱
 				UIA   bool   `json:"uia"`
+				CMode string `json:"cmode"` // Claude App 的模式（chat / code）
 			}
 			if json.Unmarshal([]byte(line), &d) == nil {
 				diagMu.Lock()
@@ -357,7 +360,7 @@ func runMonitor(onScan func([]Item)) {
 				}
 				diagMu.Unlock()
 				claudeCode.SetForeground(d.FG)
-				onScan(d.Items)
+				onScan(d.Items, d.CMode)
 			}
 		}
 		werr := cmd.Wait()
@@ -1243,6 +1246,8 @@ func onCmd(cmd string) string {
 		kickUpdateCheck()
 	case "updchk-on", "updchk-off":
 		setUpdateCheck(cmd == "updchk-on")
+	case "chatsync-on", "chatsync-off":
+		setChatSync(cmd == "chatsync-on")
 	case "quit":
 		removeIfAsked := false
 		_ = removeIfAsked
@@ -1276,7 +1281,7 @@ func uiStatusJSON() string {
 		"items": state.Snapshot(), "frame": lf, "autostart": autostartEnabled(),
 		"monitor": md, "usageErr": ue, "saverMin": saverMin(), "saverSec": saverSec(), "brightness": brightness(), "remindAt": int(remindThreshold()), "today": statsToday(), "week": statsWeek(), "claudeCode": claudeCodeStatus(), "rotation": rotation(), "autoRot": autoRot(), "led": ledPct(),
 		"providers": providersStatus(), "firmware": firmwareStatus(), "appUpdate": appUpdateStatus(), "extension": extensionStatus(),
-		"wifi": wifiStatusList(), "anim": animStatus(),
+		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(),
 	})
 	return string(b)
 }
@@ -1284,6 +1289,7 @@ func uiStatusJSON() string {
 func main() {
 	welcome, updated := installAndMaybeExit()
 	loadSettings()
+	claudeChats.SetEnabled(chatSyncEnabled())
 	refreshAnimSel()
 	logf("start v%s welcome=%v updated=%v", version, welcome, updated)
 
@@ -1304,9 +1310,11 @@ func main() {
 	startClaudeCodeServer()
 	go serialLoop()
 	go wifiLoop()
-	go runMonitor(func(items []Item) {
+	go runMonitor(func(items []Item, cmode string) {
+		claudeChats.Observe(items, cmode)
 		afterScan(state.ApplyScan(mergedScan(items)), false)
 	})
+	go chatPollLoop()
 	go func() { // 每秒重算（經過時間、綠燈過期），變化才送；至少每 3 秒送一次當心跳
 		for range time.Tick(time.Second) {
 			pushFrame(false)
@@ -1330,6 +1338,7 @@ func main() {
 	subclassClose()
 
 	wv.Bind("aimonUsage", func(raw string) string { onUsage(raw); return "ok" })
+	wv.Bind("aimonConv", func(raw string) string { onConv(raw); return "ok" })
 	wv.Bind("aimonCmd", onCmd)
 	wv.Bind("aimonStatus", func() string { return uiStatusJSON() })
 	// 統計分頁的額度曲線：只在那一頁開著時每分鐘讀一次（資料比較多，不放進每秒的狀態）

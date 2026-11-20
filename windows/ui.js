@@ -22,6 +22,7 @@
         let usage = null;
         try { usage = JSON.parse(text); } catch (_) {}
         if (u.ok && usage && (usage.five_hour || usage.seven_day)) {
+          window.__aimonOrg = o.uuid;   // 對話列表也用讀到額度的這個組織（多組織帳號取錯會拿到空列表）
           await window.aimonUsage(JSON.stringify({ login: true, status: u.status, usage }));
           return;
         }
@@ -33,6 +34,28 @@
     }
   };
   setTimeout(() => window.__aimonPoll(), 1500);
+
+  // Claude App 的聊天在跑時，程式每 2 秒叫一次（claudechat*.go）：讀 claude.ai 的對話列表（網頁自己用的同一個），
+  // 只挑標題與幾個時間送回去，不讀對話內容。欄位不見就回報失敗，程式就不用這份資料
+  window.__aimonConv = async function () {
+    const send = (o) => { try { window.aimonConv(JSON.stringify(o)); } catch (_) {} };
+    try {
+      const org = window.__aimonOrg;
+      if (!org) { send({ ok: false, status: -4 }); return; }
+      const r = await fetch("/api/organizations/" + org + "/chat_conversations_v2?limit=30&offset=0&archived=false&consistency=eventual",
+        { credentials: "include", cache: "no-store" });
+      if (!r.ok) { send({ ok: false, status: r.status }); return; }
+      const j = await r.json();
+      const arr = j && Array.isArray(j.data) ? j.data : null;
+      // 欄位不見 = 網頁改版了，不用這份資料。剛建立、還沒寫完的新對話本來就沒有 last_settled_at（2026-11-21 實測），
+      // 所以只要求列表裡有任何一個對話有它
+      if (!arr || (arr.length && (!arr.every((c) => c && "updated_at" in c) || !arr.some((c) => c && "last_settled_at" in c)))) { send({ ok: false, status: -3 }); return; }
+      send({ ok: true, status: r.status, now: r.headers.get("date") || "",
+        convs: arr.map((c) => ({ id: String(c.uuid || ""), name: String(c.name || ""), upd: String(c.updated_at || ""), set: String(c.last_settled_at || ""), cre: String(c.created_at || "") })) });
+    } catch (e) {
+      send({ ok: false, status: -1 });
+    }
+  };
 
   if (location.pathname !== "/api/organizations") return;
 
@@ -257,6 +280,7 @@
     <div class="row sw"><div>外觀</div><div class="seg"><button data-theme-set="light">淺色</button><button data-theme-set="dark">深色</button></div></div>
     <div class="row sw"><div>開機自動執行</div><div class="toggle" id="auto"></div></div>
     <div class="row sw"><div>檢查更新<div class="hint" id="updst"></div></div><div class="toggle" id="updchk"></div></div>
+    <div class="row sw"><div>讀 claude.ai 對話狀態<div class="hint" id="chatsyncst"></div></div><div class="toggle" id="chatsync"></div></div>
   </div>
 
   <div class="btns">
@@ -323,6 +347,10 @@
     document.getElementById("updchk").onclick = (e) => {
       const on = e.currentTarget.classList.contains("on");
       window.aimonCmd(on ? "updchk-off" : "updchk-on").then(render);
+    };
+    document.getElementById("chatsync").onclick = (e) => {
+      const on = e.currentTarget.classList.contains("on");
+      window.aimonCmd(on ? "chatsync-off" : "chatsync-on").then(render);
     };
   }
 
@@ -523,6 +551,12 @@
     $("ccst").innerHTML = ccs;
     renderExt(s.extension || {});
     $("auto").classList.toggle("on", !!s.autostart);
+    const cs = s.chatSync || {};
+    $("chatsync").classList.toggle("on", !!cs.enabled);
+    // 說明這個開關讀什麼（標題與時間，不讀內容），以及最近一次讀得到嗎
+    $("chatsyncst").textContent = !cs.enabled ? "關閉：Code 模式時聊天的燈不亮，切回聊天模式才補上"
+      : "Claude App 的聊天在跑時讀對話標題與時間（不讀內容），Code 模式時也能亮燈" +
+        (cs.everOK && !cs.ok ? "。最近讀不到（" + Number(cs.status || 0) + "），先用畫面偵測" : "");
     renderAppUpdate(s.appUpdate || {}, s.version);
     const sv = $("saver");
     if (document.activeElement !== sv) {

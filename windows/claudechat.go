@@ -53,6 +53,7 @@ type chatTrack struct {
 	finishedAt  int64
 	viewedAt    int64
 	missing     int
+	viaPH       bool // 開始追蹤時 App 只說「未命名」的聊天在跑（沒有標題可比對）
 }
 
 type ClaudeChats struct {
@@ -63,6 +64,8 @@ type ClaudeChats struct {
 	localRun   map[string]int64      // 標題 → App 畫面最後一次說它在跑（停止鈕 / 側邊欄執行中）
 	awayFirst  map[string]int64      // monitor 記著、不知道狀態的背景聊天 → 第一次看到的時間
 	mode, view string                // monitor 回報的 Claude App 模式、畫面上的對話標題
+	viewHidden bool                  // App 視窗隱藏了（畫面停在隱藏那一刻，view 不可信）
+	viewFront  bool                  // App 在前景（你真的在看）
 	armedUntil int64
 	lastPoll   int64
 	everOK     bool
@@ -107,7 +110,7 @@ func (c *ClaudeChats) Observe(items []Item, mode string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now().UnixMilli()
-	c.mode, c.view = mode, ""
+	c.mode, c.view, c.viewHidden, c.viewFront = mode, "", false, false
 	arm := false
 	seenAway := map[string]int64{}
 	tracked := map[string]bool{}
@@ -120,7 +123,7 @@ func (c *ClaudeChats) Observe(items []Item, mode string) {
 	for _, it := range items {
 		switch {
 		case it.Key == "app:claude":
-			c.view = it.View
+			c.view, c.viewHidden, c.viewFront = it.View, it.Hidden, it.Focused && !it.Hidden
 			if it.Gen && mode == "chat" {
 				title := it.View
 				if isPlaceholderTitle(title) {
@@ -205,6 +208,7 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 		names[displayName(v.Name)]++
 	}
 	seen := map[string]bool{}
+	var phCand []serverConv // 只有「未命名」佐證的新對話
 	for _, v := range convs {
 		seen[v.ID] = true
 		name := displayName(v.Name)
@@ -213,14 +217,32 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 			t.name = name
 			if t.running && v.Settled != "" && v.Settled != t.baseSettled {
 				t.running, t.finishedAt, t.baseSettled = false, now, v.Settled // 寫完了（或按了停止）
-			} else if !t.running && c.startEvidenceLocked(v, name, names, sNow, okNow, now) {
+			} else if ok, ph := c.startEvidenceLocked(v, name, names, sNow, okNow, now); !t.running && ok && !ph {
 				// 同一個對話又開始新的一輪（續聊）：updated_at 跳到結束時間之後、App 也說它在跑
-				t.running, t.genSince, t.finishedAt, t.viewedAt, t.baseSettled = true, now, 0, 0, v.Settled
+				t.running, t.genSince, t.finishedAt, t.viewedAt, t.baseSettled, t.viaPH = true, now, 0, 0, v.Settled, false
 			}
 			continue
 		}
-		if c.startEvidenceLocked(v, name, names, sNow, okNow, now) {
+		if ok, ph := c.startEvidenceLocked(v, name, names, sNow, okNow, now); ok && ph {
+			phCand = append(phCand, v)
+		} else if ok {
 			c.tracks[v.ID] = &chatTrack{key: "app:claude:bg:" + name, name: name, baseSettled: v.Settled, running: true, genSince: now}
+		}
+	}
+	// App 只說「未命名」在跑（剛送出、還沒標題）：沒有標題可比對，伺服器剛好只有一個候選才是它；
+	// 網頁版 / 別的裝置同時也開了新對話時兩個都對得上，不猜。已經有一個靠「未命名」追蹤、還沒結束的，也不再認第二個
+	// （它改名後 App 那邊可能還是「未命名」，這時新出現的對話是別的地方開的）
+	if len(phCand) == 1 {
+		busy := false
+		for _, t := range c.tracks {
+			if t.running && t.viaPH {
+				busy = true
+			}
+		}
+		if !busy {
+			v := phCand[0]
+			name := displayName(v.Name)
+			c.tracks[v.ID] = &chatTrack{key: "app:claude:bg:" + name, name: name, baseSettled: v.Settled, running: true, genSince: now, viaPH: true}
 		}
 	}
 	for id, t := range c.tracks {
@@ -245,11 +267,12 @@ func displayName(n string) string {
 	return n
 }
 
-// 伺服器說它在跑、而且 App 畫面剛剛也說同名的聊天在跑，才開始追蹤
-func (c *ClaudeChats) startEvidenceLocked(v serverConv, name string, names map[string]int, sNow time.Time, okNow bool, now int64) bool {
+// 伺服器說它在跑、而且 App 畫面剛剛也說同名的聊天在跑，才開始追蹤。
+// ph = 只對上 App 的「未命名」（沒有標題可比對，呼叫端要確認候選只有一個）
+func (c *ClaudeChats) startEvidenceLocked(v serverConv, name string, names map[string]int, sNow time.Time, okNow bool, now int64) (ok, ph bool) {
 	upd, okU := parseServerTime(v.Updated)
 	if !okU {
-		return false
+		return false, false
 	}
 	local := func(title string) bool {
 		t, ok := c.localRun[title]
@@ -259,16 +282,22 @@ func (c *ClaudeChats) startEvidenceLocked(v serverConv, name string, names map[s
 		// 還沒結束過的新對話：建立不久，App 剛剛顯示它（或還沒標題的新對話）在跑
 		cre, okC := parseServerTime(v.Created)
 		if okNow && okC && sNow.Sub(cre) > chatNewWindow {
-			return false
+			return false, false
 		}
-		return local(name) || local("未命名")
+		if name != "未命名" && local(name) {
+			return true, false
+		}
+		if local("未命名") {
+			return true, true
+		}
+		return false, false
 	}
 	// 續聊：updated_at 比上次結束晚（只到秒的結束時間，留 2 秒），同名的只有一個，App 剛剛說它在跑
 	set, okS := parseServerTime(v.Settled)
 	if !okS || upd.Sub(set) < 2*time.Second || names[name] != 1 {
-		return false
+		return false, false
 	}
-	return local(name)
+	return local(name), false
 }
 
 func (c *ClaudeChats) healthyLocked() bool {
@@ -305,9 +334,12 @@ func (c *ClaudeChats) Merge(items []Item) []Item {
 		out = append(out, it)
 	}
 	for id, t := range c.tracks {
-		viewed := c.mode == "chat" && c.view != "" && c.view == t.name
-		if viewed && t.running {
-			continue // 你正看著它在跑：app:claude（停止鈕）負責
+		// 畫面上就是它（去重）：視窗隱藏時畫面停在隱藏那一刻，不算。
+		// 你看過了（熄燈）：還要 App 在前景；你在別的程式時畫面上照樣是它，但你沒看到它寫完
+		onScreen := c.mode == "chat" && c.view != "" && c.view == t.name && !c.viewHidden
+		viewed := onScreen && c.viewFront
+		if onScreen && t.running {
+			continue // 畫面上的它在跑：app:claude（停止鈕）負責
 		}
 		it := Item{Key: t.key, AI: "claude", Gen: t.running, GenSince: t.genSince, FinishedAt: t.finishedAt, Buttons: []string{t.name}}
 		if viewed && !t.running {

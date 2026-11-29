@@ -206,3 +206,69 @@ func TestChatPollOnlyWhenArmed(t *testing.T) {
 		t.Fatal("關掉了不該讀")
 	}
 }
+
+// 審查（2026-11-29）：App 視窗隱藏、或你在別的程式時，畫面上停著同名的聊天也不算你看過了（不然背景完成一下就熄）
+func TestChatDoneNotReadWhenAppHiddenOrBackground(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		focused, hidden bool
+	}{{"隱藏", false, true}, {"在別的程式", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newChatHarness(t)
+			conv := func(set string) []serverConv {
+				return []serverConv{{ID: "c1", Name: "拉麵", Updated: "2026-11-20T16:17:00Z", Settled: set, Created: "2026-11-20T16:16:59Z"}}
+			}
+			h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "拉麵"}}, conv(""))
+			h.step(2*time.Second, "code", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "Code 對話"}}, conv(""))
+			if got := h.light("app:claude:bg:拉麵"); got != "working" {
+				t.Fatalf("Code 模式：應該是生成中：%s", got)
+			}
+			away := []Item{{Key: "app:claude", AI: "claude", Focused: tc.focused, Hidden: tc.hidden, View: "拉麵"}}
+			h.step(2*time.Second, "chat", away, conv("2026-11-20T16:18:00Z"))
+			h.step(20*time.Second, "chat", away, conv("2026-11-20T16:18:00Z"))
+			if got := h.light("app:claude:bg:拉麵"); got != "done" {
+				t.Fatalf("你沒在看，完成要一直亮：%s", got)
+			}
+			// 回到 App（前景、看得到）才算看過
+			front := []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "拉麵"}}
+			h.step(time.Second, "chat", front, conv("2026-11-20T16:18:00Z"))
+			h.step(11*time.Second, "chat", front, conv("2026-11-20T16:18:00Z"))
+			if got := h.light("app:claude:bg:拉麵"); got == "done" {
+				t.Fatalf("回到 App 看過後應該熄：%s", got)
+			}
+		})
+	}
+}
+
+// 審查（2026-11-29）：App 剛送出的新對話還叫「未命名」時，網頁版也有新對話在寫 → 兩個都對得上，不猜；
+// 只有一個候選才追蹤，而且同時只認一個
+func TestChatPlaceholderNeedsSingleCandidate(t *testing.T) {
+	h := newChatHarness(t)
+	unnamed := []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "New chat"}}
+	codeMon := []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "Code 對話"}}
+	two := []serverConv{
+		{ID: "a", Name: "", Updated: "2026-11-20T16:16:51Z", Created: "2026-11-20T16:16:51Z"},
+		{ID: "w", Name: "", Updated: "2026-11-20T16:16:50Z", Created: "2026-11-20T16:16:50Z"},
+	}
+	h.step(time.Second, "chat", unnamed, two)
+	h.step(time.Second, "code", codeMon, two)
+	if n := len(h.chats.tracks); n != 0 {
+		t.Fatalf("兩個候選不該追蹤任何一個：%d", n)
+	}
+
+	h = newChatHarness(t)
+	one := []serverConv{{ID: "a", Name: "", Updated: "2026-11-20T16:16:51Z", Created: "2026-11-20T16:16:51Z"}}
+	h.step(time.Second, "chat", unnamed, one)
+	if n := len(h.chats.tracks); n != 1 {
+		t.Fatalf("只有一個候選：應該追蹤它：%d", n)
+	}
+	// 伺服器那邊改名了、App 還是 New chat；網頁版又開了一個新對話 → 不是 App 這個
+	later := []serverConv{
+		{ID: "a", Name: "台灣茶介紹", Updated: "2026-11-20T16:16:55Z", Created: "2026-11-20T16:16:51Z"},
+		{ID: "w", Name: "", Updated: "2026-11-20T16:16:56Z", Created: "2026-11-20T16:16:56Z"},
+	}
+	h.step(2*time.Second, "chat", unnamed, later)
+	if _, ok := h.chats.tracks["w"]; ok {
+		t.Fatal("已經靠「未命名」追蹤一個了，網頁版的新對話不該被認進來")
+	}
+}

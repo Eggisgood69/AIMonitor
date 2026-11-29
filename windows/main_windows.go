@@ -28,7 +28,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.18.0"
+const version = "1.18.1"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -1314,7 +1314,6 @@ func main() {
 		claudeChats.Observe(items, cmode)
 		afterScan(state.ApplyScan(mergedScan(items)), false)
 	})
-	go chatPollLoop()
 	go func() { // 每秒重算（經過時間、綠燈過期），變化才送；至少每 3 秒送一次當心跳
 		for range time.Tick(time.Second) {
 			pushFrame(false)
@@ -1339,6 +1338,7 @@ func main() {
 
 	wv.Bind("aimonUsage", func(raw string) string { onUsage(raw); return "ok" })
 	wv.Bind("aimonConv", func(raw string) string { onConv(raw); return "ok" })
+	go chatPollLoop(wv) // wv 建好、綁定完才開始（以前先啟動、每半秒讀全域 wv，跟這裡的寫入沒有同步）
 	wv.Bind("aimonCmd", onCmd)
 	wv.Bind("aimonStatus", func() string { return uiStatusJSON() })
 	// 統計分頁的額度曲線：只在那一頁開著時每分鐘讀一次（資料比較多，不放進每秒的狀態）

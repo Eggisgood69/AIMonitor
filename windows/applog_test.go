@@ -58,6 +58,51 @@ func TestAppPermsFromMainLog(t *testing.T) {
 	}
 }
 
+// 實測（2026-11-29，App 6.x）：問你問題（AskUserQuestion）時你直接送了下一則訊息，那次詢問被取消，
+// 紀錄只寫「Permission request <id> for <工具> aborted」、沒有 Received permission response。
+// 以前不認得，當成一直沒回答：之後這個對話每次在跑都亮黃燈（6 小時後才忘掉）
+func TestAppPermsAbortedAndQueryCompleted(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "main.log")
+	os.WriteFile(p, []byte(
+		"2026-11-29 20:11:19 [info] Mapping internal session local_1a2b3c4d-0000-4000-8000-000000000001 to CLI session 5e6f7a8b-0000-4000-8000-000000000001\n"+
+			"2026-11-29 20:11:29 [info] Emitted tool permission request 9c0d1e2f-0000-4000-8000-000000000001 for AskUserQuestion in session local_1a2b3c4d-0000-4000-8000-000000000001\n"), 0o644)
+	a := NewAppPerms(p)
+	now := time.Date(2026, 11, 29, 20, 12, 0, 0, time.Local)
+	a.now = func() time.Time { return now }
+	a.Poll()
+	const cli = "5e6f7a8b-0000-4000-8000-000000000001"
+	if _, ok := a.Waiting(cli); !ok {
+		t.Fatal("should be waiting")
+	}
+	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString("2026-11-29 20:13:45 [info] Permission request 9c0d1e2f-0000-4000-8000-000000000001 for AskUserQuestion aborted\n")
+	f.Close()
+	a.Poll()
+	if _, ok := a.Waiting(cli); ok {
+		t.Fatal("aborted request should not wait")
+	}
+
+	// 沒有回答也沒有 aborted 的詢問：那個對話的查詢結束了（Stop hook）就不可能還在等你
+	f, _ = os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString("2026-11-29 20:20:00 [info] Emitted tool permission request r3 for Artifact in session local_1a2b3c4d-0000-4000-8000-000000000001\n" +
+		"2026-11-29 20:20:01 [info] Emitted tool permission request r4 for Artifact in session local_0ade0000-0000-4000-8000-000000000002\n")
+	f.Close()
+	a.Poll()
+	if _, ok := a.Waiting(cli); !ok {
+		t.Fatal("new request should wait")
+	}
+	f, _ = os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o644)
+	f.WriteString("2026-11-29 20:21:00 [info] [Stop hook] Query completed for session local_1a2b3c4d-0000-4000-8000-000000000001\n")
+	f.Close()
+	a.Poll()
+	if _, ok := a.Waiting(cli); ok {
+		t.Fatal("query completed: nothing can be waiting")
+	}
+	if _, ok := a.pending["r4"]; !ok {
+		t.Fatal("other session's request should stay")
+	}
+}
+
 type fakePerms map[string]time.Time
 
 func (f fakePerms) Waiting(id string) (time.Time, bool) { t, ok := f[id]; return t, ok }

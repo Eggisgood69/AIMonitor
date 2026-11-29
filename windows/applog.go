@@ -25,6 +25,10 @@ import (
 var (
 	alEmitRE = regexp.MustCompile(`^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) .*Emitted tool permission request (\S+) for (\S+) in session (local_[0-9a-f-]+)`)
 	alRespRE = regexp.MustCompile(`Received permission response for ([^\s:]+)`)
+	// 詢問被取消（例如問你問題時你直接送了下一則訊息，2026-11-29 實測）：沒有 Received permission response，只有這行
+	alAbortRE = regexp.MustCompile(`Permission request (\S+) for \S+ aborted`)
+	// 那個對話這一輪結束了：不可能還有詢問在等你（保險：取消、回答的紀錄格式又變了也不會一直亮黃燈）
+	alDoneRE = regexp.MustCompile(`\[Stop hook\] Query completed for session (local_[0-9a-f-]+)`)
 	alMapRE  = regexp.MustCompile(`Mapping internal session (local_[0-9a-f-]+) to CLI session ([0-9a-f-]+)`)
 )
 
@@ -52,7 +56,15 @@ func NewAppPerms(path string) *AppPerms {
 
 // 處理紀錄的一行
 func (a *AppPerms) feed(line string) {
-	if !strings.Contains(line, "ermission") && !strings.Contains(line, "Mapping internal session") {
+	if !strings.Contains(line, "ermission") && !strings.Contains(line, "Mapping internal session") && !strings.Contains(line, "Query completed") {
+		return
+	}
+	if m := alDoneRE.FindStringSubmatch(line); m != nil {
+		for id, p := range a.pending {
+			if p.local == m[1] {
+				delete(a.pending, id)
+			}
+		}
 		return
 	}
 	if m := alMapRE.FindStringSubmatch(line); m != nil {
@@ -68,6 +80,10 @@ func (a *AppPerms) feed(line string) {
 		return
 	}
 	if m := alRespRE.FindStringSubmatch(line); m != nil {
+		delete(a.pending, m[1])
+		return
+	}
+	if m := alAbortRE.FindStringSubmatch(line); m != nil {
 		delete(a.pending, m[1])
 	}
 }

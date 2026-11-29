@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"time"
+
+	webview2 "github.com/jchv/go-webview2"
 )
 
 var claudeChats = NewClaudeChats(nil)
@@ -27,12 +29,12 @@ func setChatSync(on bool) {
 
 // 有聊天可能在跑時每 2 秒讀一次（Observe 決定；沒有就完全不讀）。
 // 用主視窗的網頁讀：背景 WebView 不能 await Go 的綁定，主視窗可以；頁面送回來的只有標題與時間
-func chatPollLoop() {
+func chatPollLoop(w webview2.WebView) {
 	for range time.Tick(500 * time.Millisecond) {
-		if wv == nil || !claudeChats.ShouldPoll() {
+		if !claudeChats.ShouldPoll() {
 			continue
 		}
-		wv.Dispatch(func() { wv.Eval("window.__aimonConv && window.__aimonConv()") })
+		w.Dispatch(func() { w.Eval("window.__aimonConv && window.__aimonConv()") })
 	}
 }
 

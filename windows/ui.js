@@ -47,10 +47,15 @@
       if (!r.ok) { send({ ok: false, status: r.status }); return; }
       const j = await r.json();
       const arr = j && Array.isArray(j.data) ? j.data : null;
-      // 欄位不見 = 網頁改版了，不用這份資料。剛建立、還沒寫完的新對話本來就沒有 last_settled_at（2026-11-21 實測），
-      // 所以只要求列表裡有任何一個對話有它
-      if (!arr || (arr.length && (!arr.every((c) => c && "updated_at" in c) || !arr.some((c) => c && "last_settled_at" in c)))) { send({ ok: false, status: -3 }); return; }
-      send({ ok: true, status: r.status, now: r.headers.get("date") || "",
+      // 欄位不見 = 網頁改版了，不用這份資料（不然追蹤中的對話永遠等不到結束、燈一直亮生成中）。
+      // 剛建立、還沒寫完的新對話本來就沒有 last_settled_at（2026-11-21 實測）：列表裡有任何一個對話有它就好；
+      // 一個都沒有時（帳號的第一個對話還在寫），只有全部都是 10 分鐘內建立的才收（舊對話也沒有 = 改版了）
+      const date = r.headers.get("date") || "";
+      const sNow = Date.parse(date) || Date.now();
+      const fresh = (c) => { const t = Date.parse(c.created_at || ""); return t && sNow - t < 10 * 60 * 1000; };
+      if (!arr || (arr.length && (!arr.every((c) => c && "updated_at" in c) ||
+          !(arr.some((c) => "last_settled_at" in c) || arr.every(fresh))))) { send({ ok: false, status: -3 }); return; }
+      send({ ok: true, status: r.status, now: date,
         convs: arr.map((c) => ({ id: String(c.uuid || ""), name: String(c.name || ""), upd: String(c.updated_at || ""), set: String(c.last_settled_at || ""), cre: String(c.created_at || "") })) });
     } catch (e) {
       send({ ok: false, status: -1 });

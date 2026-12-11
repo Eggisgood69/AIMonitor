@@ -28,7 +28,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.18.2"
+const version = "1.19.0"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -123,9 +123,10 @@ func saverSec() int {
 }
 
 var (
-	diagMu      sync.Mutex
-	monitorDiag string
-	usageErr    string
+	diagMu       sync.Mutex
+	monitorDiag  string
+	usageErr     string
+	usageSources []UsageSource // Claude 本週用量依來源分（每次讀到用量就換掉，nil = 沒有資料）
 )
 
 var (
@@ -1074,6 +1075,11 @@ func onUsage(raw string) {
 		loginState = "out"
 	}
 	loginMu.Unlock()
+	if !*d.Login {
+		diagMu.Lock()
+		usageSources = nil
+		diagMu.Unlock()
+	}
 	if *d.Login {
 		q, ok := Quota{}, false
 		if len(d.Usage) > 0 && string(d.Usage) != "null" {
@@ -1099,6 +1105,10 @@ func onUsage(raw string) {
 			state.SetQuota("claude", q)
 			quotaUpdated("claude", q)
 			lastUsageOK = time.Now()
+			src := parseUsageSources(d.Usage) // 沒有這項資料時是 nil，設定視窗的卡片跟著消失
+			diagMu.Lock()
+			usageSources = src
+			diagMu.Unlock()
 			pushFrame(false)
 		}
 	}
@@ -1275,13 +1285,14 @@ func uiStatusJSON() string {
 	}
 	diagMu.Lock()
 	md, ue := monitorDiag, usageErr
+	srcs := append([]UsageSource{}, usageSources...) // 複製：解鎖後才編 JSON
 	diagMu.Unlock()
 	b, _ := json.Marshal(map[string]interface{}{
 		"version": version, "releaseYear": releaseYear, "author": author, "serial": ss, "screens": screenViews(scs), "login": ls, "quota": qj,
 		"items": state.Snapshot(), "frame": lf, "autostart": autostartEnabled(),
 		"monitor": md, "usageErr": ue, "saverMin": saverMin(), "saverSec": saverSec(), "brightness": brightness(), "remindAt": int(remindThreshold()), "today": statsToday(), "week": statsWeek(), "claudeCode": claudeCodeStatus(), "rotation": rotation(), "autoRot": autoRot(), "led": ledPct(),
 		"providers": providersStatus(), "firmware": firmwareStatus(), "appUpdate": appUpdateStatus(), "extension": extensionStatus(),
-		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(),
+		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(), "usageSources": srcs,
 	})
 	return string(b)
 }

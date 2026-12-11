@@ -88,7 +88,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.18.1、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.18.2、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -346,6 +346,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   踩過：「欄位不見就停用」只檢查第一個對話 → 正在寫的新對話排第一、沒有 last_settled_at，一跑就停用（status -3）；改成任何一個有就算，一個都沒有時全部是 10 分鐘內建立的也算（帳號的第一個對話；舊對話也沒有 = 改版，照樣停用，不然追蹤中的永遠等不到結束）。
   1.18.1（外部審查）：「畫面上就是它」（去重，視窗隱藏時不算）跟「你看過了」（熄燈，還要 App 在前景 `Focused && !Hidden`）分開——以前你在別的程式、畫面停在同名聊天時，背景完成 10 秒就熄；
   App 只說「未命名」在跑時（沒有標題可比對），伺服器剛好一個候選才追蹤、同時只認一個（`viaPH`），網頁版同時開的新對話不會被認成 App 的；`chatPollLoop` 在 wv 建好、綁定完才啟動（以前讀全域 wv 有競態）。
+  1.18.2（外部審查）：App 的「未命名」換成正式標題（用標題配對成功）或靠「未命名」追蹤的寫完時，那筆「未命名」佐證作廢（`localRun` / `localFirst`），不然 20 秒內網頁版的新對話會被算進來；只作廢看到標題之前的，之後又出現的「未命名」是另一個新對話。
+  「欄位不見」的判斷從 ui.js 搬到 Go（`schemaOKLocked`，ui.js 只送 `hs` = 有沒有 last_settled_at）：剛建立時看過、還沒寫完的對話記在 `unsettled`，寫超過 10 分鐘也收（以前帳號第一個對話滿 10 分鐘就 -3、燈熄掉）。測試 claudechat_ui_test.go 用 node 跑真正的 ui.js。
   App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組模式按鈕、側邊欄、停止鈕（同一個視窗、另一個 Document）：monitor.ps1 只讀最大的那個 claude.ai Document（`Get-ClaudeRoot`，App 的佔滿視窗）；monitor 把模式送給 Go（`cmode`）判斷你是不是正看著那個聊天
   同一版的其他變化：側邊欄對話列是 Button > Group > [Text 標題, StatusBar 狀態]，按鈕名稱是「<標題> <狀態>[ 其他]」（例如「… 未讀回應 包含成品」，`Get-RowTitle` 從狀態那裡整段去掉才對得上標題列）；新對話標題列叫「New chat」、側邊欄叫「未命名」（`PLACEHOLDER_RE` 當成同一個），
   生成中途才改成自動標題（也可能一直沒改），「未命名」那列不見又沒有「未讀回應」= 改名，不算完成。切新對話時標題列依序是舊標題 →「新增工作階段」（沒有重新命名鈕）→ New chat → 新標題。

@@ -54,7 +54,7 @@ func onConv(raw string) {
 		if healthy {
 			logf("claude chats: server sync ok")
 		} else {
-			logf("claude chats: server sync failed (status %d), using screen detection only", d.Status)
+			logf("claude chats: server sync failed (status %d), using screen detection only", claudeChats.Status()["status"])
 		}
 	}
 	rescan()

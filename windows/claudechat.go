@@ -31,6 +31,8 @@ const (
 	chatFailLimit   = 3                // 連續讀不到幾次就不用伺服器的資料
 	chatMissLimit   = 3                // 追蹤中的對話連續幾次不在列表裡（刪掉了）就丟掉
 	chatViewedKeep  = 10 * time.Second // 你點開看過的完成，再留多久（state.go 亮 8 秒）
+	chatFreshAge    = 10 * time.Minute // 沒有 last_settled_at 的對話，第一次看到時建立多久內才算「還在寫」
+	chatRunGap      = 5 * time.Second  // App 說它在跑的紀錄中斷超過這麼久，就算另一次
 	chatDoneKeep    = 12 * time.Hour
 	chatAwayArm     = 10 * time.Minute // monitor 記著的背景聊天最多讓這裡讀多久
 )
@@ -42,6 +44,8 @@ type serverConv struct {
 	Updated string `json:"upd"`
 	Settled string `json:"set"` // "" = 還沒結束過
 	Created string `json:"cre"`
+	// 回應裡有沒有 last_settled_at 這個欄位（值可以是空的）；沒有 = 還沒寫完的新對話，或 claude.ai 改版了（schemaOKLocked）
+	HasSettled bool `json:"hs"`
 }
 
 type chatTrack struct {
@@ -62,6 +66,8 @@ type ClaudeChats struct {
 	enabled    bool
 	tracks     map[string]*chatTrack // 對話 ID →
 	localRun   map[string]int64      // 標題 → App 畫面最後一次說它在跑（停止鈕 / 側邊欄執行中）
+	localFirst map[string]int64      // 標題 → 這一次在跑從什麼時候開始看到
+	unsettled  map[string]bool       // 剛建立時就看過、一直沒有 last_settled_at 的對話 ID（跨過 10 分鐘也不算異常）
 	awayFirst  map[string]int64      // monitor 記著、不知道狀態的背景聊天 → 第一次看到的時間
 	mode, view string                // monitor 回報的 Claude App 模式、畫面上的對話標題
 	viewHidden bool                  // App 視窗隱藏了（畫面停在隱藏那一刻，view 不可信）
@@ -77,7 +83,7 @@ func NewClaudeChats(now func() time.Time) *ClaudeChats {
 	if now == nil {
 		now = time.Now
 	}
-	return &ClaudeChats{now: now, enabled: true, tracks: map[string]*chatTrack{}, localRun: map[string]int64{}}
+	return &ClaudeChats{now: now, enabled: true, tracks: map[string]*chatTrack{}, localRun: map[string]int64{}, localFirst: map[string]int64{}, unsettled: map[string]bool{}}
 }
 
 func (c *ClaudeChats) SetEnabled(on bool) {
@@ -129,7 +135,7 @@ func (c *ClaudeChats) Observe(items []Item, mode string) {
 				if isPlaceholderTitle(title) {
 					title = "未命名"
 				}
-				c.localRun[title] = now
+				c.noteRunLocked(title, now)
 				arm = true
 			}
 		case strings.HasPrefix(it.Key, "app:claude:bg:"):
@@ -138,7 +144,7 @@ func (c *ClaudeChats) Observe(items []Item, mode string) {
 				if isPlaceholderTitle(title) {
 					title = "未命名"
 				}
-				c.localRun[title] = now
+				c.noteRunLocked(title, now)
 				arm = true
 			} else if it.FinishedAt == 0 && !tracked[title] {
 				// monitor 記著、不知道狀態的（Code 模式、用工具時）：最多讀 10 分鐘（monitor 會記到 6 小時，對不上伺服器的話不要一直讀）
@@ -156,12 +162,25 @@ func (c *ClaudeChats) Observe(items []Item, mode string) {
 	for k, t := range c.localRun {
 		if now-t > chatLocalWindow.Milliseconds() {
 			delete(c.localRun, k)
+			delete(c.localFirst, k)
 		}
 	}
 	c.awayFirst = seenAway
 	if arm {
 		c.armedUntil = now + chatArmFor.Milliseconds()
 	}
+}
+
+func (c *ClaudeChats) noteRunLocked(title string, now int64) {
+	if last, ok := c.localRun[title]; !ok || now-last > chatRunGap.Milliseconds() {
+		c.localFirst[title] = now
+	}
+	c.localRun[title] = now
+}
+
+func (c *ClaudeChats) localRecentLocked(title string, now int64) bool {
+	t, ok := c.localRun[title]
+	return ok && now-t <= chatLocalWindow.Milliseconds()
 }
 
 // 現在要不要讀一次（呼叫了就算讀了）
@@ -194,6 +213,11 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	was := c.healthyLocked()
+	now := c.now().UnixMilli()
+	sNow, okNow := parseServerTime(serverNow)
+	if ok && !c.schemaOKLocked(convs, sNow, okNow) {
+		ok, status = false, -3
+	}
 	c.lastStatus = status
 	if !ok {
 		c.failStreak++
@@ -201,8 +225,6 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 		return h != was, h
 	}
 	c.failStreak, c.everOK = 0, true
-	now := c.now().UnixMilli()
-	sNow, okNow := parseServerTime(serverNow)
 	names := map[string]int{}
 	for _, v := range convs {
 		names[displayName(v.Name)]++
@@ -217,6 +239,9 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 			t.name = name
 			if t.running && v.Settled != "" && v.Settled != t.baseSettled {
 				t.running, t.finishedAt, t.baseSettled = false, now, v.Settled // 寫完了（或按了停止）
+				if t.viaPH && c.localFirst["未命名"] <= t.genSince {
+					delete(c.localRun, "未命名") // 那個「未命名」就是它，寫完了就不能再拿去配別的對話
+				}
 			} else if ok, ph := c.startEvidenceLocked(v, name, names, sNow, okNow, now); !t.running && ok && !ph {
 				// 同一個對話又開始新的一輪（續聊）：updated_at 跳到結束時間之後、App 也說它在跑
 				t.running, t.genSince, t.finishedAt, t.viewedAt, t.baseSettled, t.viaPH = true, now, 0, 0, v.Settled, false
@@ -227,12 +252,17 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 			phCand = append(phCand, v)
 		} else if ok {
 			c.tracks[v.ID] = &chatTrack{key: "app:claude:bg:" + name, name: name, baseSettled: v.Settled, running: true, genSince: now}
+			// App 的「未命名」拿到標題了：換標題前的「未命名」就是它，不能再拿去配別的（網頁版開的）對話。
+			// 看到標題之後又出現的「未命名」是另一個新對話，留著
+			if v.Settled == "" && c.localRun["未命名"] <= c.localFirst[name] {
+				delete(c.localRun, "未命名")
+			}
 		}
 	}
 	// App 只說「未命名」在跑（剛送出、還沒標題）：沒有標題可比對，伺服器剛好只有一個候選才是它；
 	// 網頁版 / 別的裝置同時也開了新對話時兩個都對得上，不猜。已經有一個靠「未命名」追蹤、還沒結束的，也不再認第二個
 	// （它改名後 App 那邊可能還是「未命名」，這時新出現的對話是別的地方開的）
-	if len(phCand) == 1 {
+	if len(phCand) == 1 && c.localRecentLocked("未命名", now) {
 		busy := false
 		for _, t := range c.tracks {
 			if t.running && t.viaPH {
@@ -260,6 +290,34 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 	return h != was, h
 }
 
+// 欄位不見 = claude.ai 改版了，不用這份資料（不然追蹤中的對話永遠等不到結束、燈一直亮生成中）。
+// 還沒寫完的新對話本來就沒有 last_settled_at：列表裡有任何一個對話有它就好；一個都沒有時（帳號的第一個對話還在寫），
+// 每個都要是剛建立的，或剛建立時就看過、一直還沒寫完的（寫超過 10 分鐘）。舊對話也沒有 = 改版了
+func (c *ClaudeChats) schemaOKLocked(convs []serverConv, sNow time.Time, okNow bool) bool {
+	if !okNow {
+		sNow = c.now()
+	}
+	any, allNew := false, true
+	next := map[string]bool{}
+	for _, v := range convs {
+		if v.HasSettled || v.Settled != "" {
+			any = true
+			continue
+		}
+		cre, okC := parseServerTime(v.Created)
+		if c.unsettled[v.ID] || okC && sNow.Sub(cre) < chatFreshAge {
+			next[v.ID] = true
+		} else {
+			allNew = false
+		}
+	}
+	if !any && !allNew {
+		return false
+	}
+	c.unsettled = next
+	return true
+}
+
 func displayName(n string) string {
 	if isPlaceholderTitle(n) {
 		return "未命名"
@@ -274,10 +332,7 @@ func (c *ClaudeChats) startEvidenceLocked(v serverConv, name string, names map[s
 	if !okU {
 		return false, false
 	}
-	local := func(title string) bool {
-		t, ok := c.localRun[title]
-		return ok && now-t <= chatLocalWindow.Milliseconds()
-	}
+	local := func(title string) bool { return c.localRecentLocked(title, now) }
 	if v.Settled == "" {
 		// 還沒結束過的新對話：建立不久，App 剛剛顯示它（或還沒標題的新對話）在跑
 		cre, okC := parseServerTime(v.Created)

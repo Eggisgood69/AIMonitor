@@ -604,3 +604,20 @@ func TestIdleKeepsLastViewedAI(t *testing.T) {
 		t.Fatalf("最後看 ChatGPT 應該留在 chatgpt，得到 %s", f.AI)
 	}
 }
+
+// 本週用量來源（2026-12 實際的回應）
+func TestParseUsageSources(t *testing.T) {
+	src := parseUsageSources(json.RawMessage(`{"seven_day":{"utilization":42},"seven_day_breakdown":{"as_of":"2026-12-11T14:11:28Z","rows":[{"key":"claude_code","display_name":"Claude Code","percent":81,"percent_of_limit":34},{"key":"chat","display_name":"對話","percent":1,"percent_of_limit":0},{"key":"cowork","display_name":"Cowork","percent":18,"percent_of_limit":8},{"key":"other","display_name":"其他","percent":0,"percent_of_limit":0}]}}`))
+	if len(src) != 2 || src[0].Key != "claude_code" || src[0].Pct != 81 || src[0].Limit != 34 || src[1].Key != "cowork" || src[1].Limit != 8 {
+		t.Fatalf("sources: %+v", src)
+	}
+	for _, raw := range []string{`{"seven_day_breakdown":null}`, `{}`, `[]`, ``, `{"seven_day_breakdown":{"rows":null}}`, `{"seven_day_breakdown":{"rows":[{"key":"chat","percent":"x"}]}}`, `{"seven_day_breakdown":{"rows":[{"key":"chat","percent":1,"percent_of_limit":0}]}}`} {
+		if got := parseUsageSources(json.RawMessage(raw)); got != nil {
+			t.Fatalf("%s → %+v", raw, got)
+		}
+	}
+	// 這一項格式變了，額度照樣要讀得到
+	if q, ok := parseClaudeUsage(json.RawMessage(`{"seven_day":{"utilization":42},"seven_day_breakdown":"x"}`)); !ok || q.PW != 42 {
+		t.Fatalf("quota: ok=%v %+v", ok, q)
+	}
+}

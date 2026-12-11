@@ -47,6 +47,8 @@ windows/                   Go 程式（Windows only，WebView2）
   （設定視窗的顏色：額度長條、今日統計、7 天圖、額度曲線都用各家品牌色 `BRAND`（跟韌體 BRANDS 同色），每週 / 長週期同色調淡、到 `remindAt` 門檻變紅；額度卡片的提示框叫 `.rtip`，`.qtip` 是額度曲線的，撞名過）
   （設定視窗有淺色 / 深色兩套（1.15.0，右上角按鈕或設定分頁「外觀」，記在 localStorage `aimonTheme`，預設深色）：顏色全用 CSS 變數（`--card` `--fg` `--gpt` 等），**不要再寫死色碼**；
   SVG 的 stroke / fill 屬性不吃 `var()`，要寫在 style。ChatGPT 的 LOGO 在 ui.js 執行時才改成 `fill:var(--gpt)`，原始碼保持白色（logogen.py 從那裡產生螢幕的 LOGO）。版面參考使用者給的淺色元件圖：卡片外一圈淡灰（box-shadow）、膠囊分頁、綠色漸層開關；狀態分頁最上面是黑色的「螢幕正在顯示」卡片）
+  （統計分頁「本週用量來源」（1.19.0）：claude.ai 用量回應的 `seven_day_breakdown.rows`（state.go `parseUsageSources`），長條用 `percent_of_limit` = 佔每週上限（加起來約等於本週用量，
+  跟 claude.ai 用量頁「本週」展開的一樣，使用者要的），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
   quotahist.go             額度歷史（quotahist.json，7 天；數字變了才記、沒變每 10 分鐘一點），統計分頁的額度曲線（`aimonQuotaHist`，只在那頁開著時每分鐘讀一次）
   stats.go                 今日統計（stats.json，保留 7 天）；`Week()` 回傳複製的 map（設定視窗解鎖後才編 JSON，共用會並行讀寫、整個程式當掉）
   tray_windows.go          系統匣圖示
@@ -88,7 +90,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.18.2、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.0、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -436,7 +438,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   要處理：螢幕不知道有沒有程式在錄音（一直送、光暈只看音量）、插回 USB 時預設麥克風要切回 AIMonitor Mic
 - Fable 用量（使用者 2026-11-11 說先不加）：Claude 用量回應的 `limits` 陣列裡 `kind: "weekly_scoped"`、`scope.model.display_name: "Fable"` 那一項（`percent`、`resets_at`）；
   `weekly_scoped_shares` 是它占每週額度的比例（allowance 50%、used）。`seven_day_opus` / `seven_day_sonnet` 是 null。
-  另外 `seven_day_breakdown.rows` 有本週用量依來源分（claude_code / chat / cowork / other 的 %），統計分頁可以用。
   要加的話：parseClaudeUsage 多讀這一項，額度曲線多一條線、狀態分頁 Claude 額度卡片多一行
+- Claude Duet 額度（使用者 2026-12-11 說先暫停）：同一份用量回應的 `maple_sundial`（`used_dollars`、`limit_dollars`、`utilization`、`resets_at`、`ends_at`），
+  優惠到 2027-01-08；打算放設定視窗 Claude 卡片「本週」下面一條細長條，螢幕不加
 - Cursor Agent 支援：Cursor 有 `~/.cursor/hooks.json`（beforeSubmitPrompt / stop），但沒有「等待允許」事件
 - 其他提案：額度跨過門檻當下主動提醒（現在只有到門檻變紅、重置前 5 分鐘 / 重置時的提醒 reminder.go；使用者 2026-11 說先不做）、夜間自動調暗、生成太久提醒

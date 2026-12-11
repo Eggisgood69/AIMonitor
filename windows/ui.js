@@ -141,6 +141,8 @@
   .srow .nm { width: 20px; height: 20px; flex: none; display: grid; place-items: center; }
   .srow .nm svg { width: 20px; height: 20px; }
   .srow .bar { flex: 1; margin-top: 0; }
+  .srow.src .nm { width: 92px; height: auto; display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow.src .val { width: 44px; }
   .srow .val { width: 112px; flex: none; text-align: right; color: var(--fg2); font-size: 13px; }
   /* 最近 7 天：圖拉高、長條細一點、上面寫總時間；滑鼠指著的那天放大、其他天變暗、跳出三家各多久（使用者覺得原本太擠） */
   .whead { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
@@ -246,6 +248,7 @@
 
   <section data-pane="stats">
   <div class="card" id="stats"></div>
+  <div class="card" id="usrc" style="display:none"></div>
   <div class="card" id="qcard">
     <div class="row" style="border:0;padding-bottom:2px"><div class="k">額度用量</div></div>
     <div class="qbar"><div class="seg" id="qai"></div><div class="seg"><button data-qd="1">24 小時</button><button data-qd="7">7 天</button></div></div>
@@ -541,6 +544,7 @@
       <code>${esc(s.monitor || "偵測程式尚未回報")}${btns.length ? "<br><br>偵測到的按鈕<br>" + btns.join("<br>") : ""}</code></details>`;
 
     renderStats(s);
+    renderSources(s);
     qStatus = s;
     if (document.querySelector('[data-pane="stats"]').classList.contains("on")) loadQHist(false);
     const cc = s.claudeCode || {};
@@ -928,6 +932,20 @@
     if (sec < 60) return sec + " 秒";
     if (sec < 3600) return Math.round(sec / 60) + " 分";
     return Math.floor(sec / 3600) + " 小時 " + Math.floor((sec % 3600) / 60) + " 分";
+  }
+  // 本週 Claude 用量來源（claude.ai 用量回應的 seven_day_breakdown）；沒有資料整張卡片不顯示
+  const USRC = { claude_code: "Claude Code", chat: "聊天", cowork: "Cowork", other: "其他" };
+  let lastSrc = "";
+  function renderSources(s) {
+    const src = s.usageSources || [], pw = s.quota ? s.quota.pw : -1;
+    const key = JSON.stringify([src, pw]);
+    if (key === lastSrc) return;
+    lastSrc = key;
+    const el = document.getElementById("usrc");
+    el.style.display = src.length ? "" : "none";
+    el.innerHTML = `<div class="row" style="border:0;padding-bottom:2px"><div class="k">本週用量來源</div><div class="hint" style="margin:0 0 0 auto">Claude${pw >= 0 ? ` · 本週已用 ${Math.round(pw)}%` : ""}</div></div>`
+      + src.map((x) => `<div class="srow src" title="佔本週已用量 ${Math.round(x.pct)}%"><div class="nm">${USRC[x.key] || H(x.name || x.key)}</div><div class="bar"><i style="width:${Math.max(1, x.limit)}%;background:${BRAND.claude}"></i></div><div class="val">${Math.round(x.limit)}%</div></div>`).join("")
+      + `<div style="height:6px"></div>`;
   }
   let lastStats = "";
   function renderStats(s) {

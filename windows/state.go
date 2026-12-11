@@ -535,6 +535,46 @@ func parseClaudeUsage(raw json.RawMessage) (Quota, bool) {
 	return q, ok
 }
 
+// 本週用量依來源分（Claude Code / 聊天 / Cowork…）的一列
+type UsageSource struct {
+	Key   string  `json:"key"`
+	Name  string  `json:"name"`  // 伺服器給的名稱，設定視窗不認得 Key 時才用
+	Pct   float64 `json:"pct"`   // 佔本週已用量的 %（全部加起來約 100）
+	Limit float64 `json:"limit"` // 佔每週上限的 %
+}
+
+// 用量回應的 seven_day_breakdown → 照佔每週上限的 % 大到小（跟 claude.ai 用量頁「本週」展開的數字一樣，0% 的不列）。沒有這個欄位、格式不對、全部是 0 → nil（不影響額度本身的解析）
+func parseUsageSources(raw json.RawMessage) []UsageSource {
+	var d struct {
+		B *struct {
+			Rows []struct {
+				Key   string  `json:"key"`
+				Name  string  `json:"display_name"`
+				Pct   float64 `json:"percent"`
+				Limit float64 `json:"percent_of_limit"`
+			} `json:"rows"`
+		} `json:"seven_day_breakdown"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.B == nil {
+		return nil
+	}
+	clip := func(s string) string {
+		if r := []rune(s); len(r) > 30 {
+			return string(r[:30])
+		}
+		return s
+	}
+	var out []UsageSource
+	for _, r := range d.B.Rows {
+		if r.Key == "" || r.Limit < 0.5 || len(out) >= 8 {
+			continue
+		}
+		out = append(out, UsageSource{Key: clip(r.Key), Name: clip(r.Name), Pct: max(0, min(r.Pct, 100)), Limit: min(r.Limit, 100)})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Limit > out[j].Limit })
+	return out
+}
+
 func parseTime(s string) int64 {
 	if s == "" {
 		return 0

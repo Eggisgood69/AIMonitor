@@ -48,6 +48,9 @@ type cxThread struct {
 	FinishedAt int64
 	off        int64 // 讀到檔案的哪裡
 	mod        time.Time
+	size       int64     // 上次看到的檔案大小
+	grewAt     time.Time // 自己看到檔案變大的時間（不是第一次讀）
+	lastEvt    int64     // 讀到的最後一筆事件時間（ms）
 	started    bool             // 已經讀過開頭的 session_meta
 	midLine    bool             // 從檔案中間開始讀：第一行不完整，跳過
 	reviewer   string           // 這一輪的 approvals_reviewer：user =「要求核准」、auto_review =「代我核准」
@@ -64,11 +67,28 @@ type Codex struct {
 	// 只靠標題的話配對就斷了、亮兩個燈（2026-11 實測）
 	genPairs map[string]string
 	listAt   time.Time
-	oldAt    time.Time // 上次整個 sessions 列一次（找續聊的舊對話）
+	oldAt    time.Time        // 上次整個 sessions 列一次（找續聊的舊對話）
+	sizes    map[string]int64 // 整個列一次時每個紀錄檔的大小：變大了就是有人在寫（修改時間不可靠，見 active）
 }
 
 func NewCodex(dir string) *Codex {
 	return &Codex{dir: dir, now: time.Now, threads: map[string]*cxThread{}, pairs: map[string]string{}, genPairs: map[string]string{}}
+}
+
+// 最後一次動靜：檔案修改時間、自己看到檔案變大的時間、紀錄裡最後一筆事件，取最晚的。
+// Codex App 26.12（2026-12-12 實測）寫紀錄時檔案修改時間停在建立那一刻、大小照樣變大，
+// 只看修改時間的話生成中一開始就被 cxStale 當成「30 分鐘沒寫」結束掉，呼吸燈不亮
+func (t *cxThread) active() time.Time {
+	a := t.mod
+	if t.grewAt.After(a) {
+		a = t.grewAt
+	}
+	if t.lastEvt > 0 {
+		if e := time.UnixMilli(t.lastEvt); e.After(a) {
+			a = e
+		}
+	}
+	return a
 }
 
 // 每次掃描時呼叫：讀新的紀錄，把 Codex 對話加進偵測結果，拿掉跟它重複的 ChatGPT App 畫面項目
@@ -103,22 +123,42 @@ func (c *Codex) refreshLocked() {
 	}
 	if now.Sub(c.oldAt) >= cxOldEvery {
 		c.oldAt = now
+		first := c.sizes == nil
+		sizes := map[string]int64{}
 		filepath.WalkDir(c.dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), ".jsonl") {
 				return nil
 			}
+			fi, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			sizes[p] = fi.Size()
 			if _, ok := c.threads[p]; ok {
 				return nil
 			}
-			if fi, err := d.Info(); err == nil && now.Sub(fi.ModTime()) < cxOldRecent {
+			// 修改時間最近，或上次列的時候就在、現在變大了（新版 Codex 的修改時間不會變）
+			prev, had := c.sizes[p]
+			if now.Sub(fi.ModTime()) < cxOldRecent {
 				c.threads[p] = &cxThread{}
+			} else if !first && (!had || prev != fi.Size()) {
+				c.threads[p] = &cxThread{grewAt: now} // 算一次動靜：不然修改時間很舊、還沒讀到事件，下面就先刪掉了
 			}
 			return nil
 		})
+		c.sizes = sizes
 	}
 	for path, t := range c.threads {
 		fi, err := os.Stat(path)
-		if err != nil || (now.Sub(fi.ModTime()) > cxKeep && !t.Gen) {
+		if err != nil {
+			delete(c.threads, path)
+			continue
+		}
+		if t.started && fi.Size() != t.size {
+			t.grewAt = now
+		}
+		t.size = fi.Size()
+		if now.Sub(fi.ModTime()) > cxKeep && now.Sub(t.active()) > cxKeep && !t.Gen {
 			delete(c.threads, path)
 			continue
 		}
@@ -126,7 +166,7 @@ func (c *Codex) refreshLocked() {
 			c.readLocked(path, t, fi.Size())
 			t.mod = fi.ModTime()
 		}
-		if t.Gen && now.Sub(t.mod) > cxStale {
+		if t.Gen && now.Sub(t.active()) > cxStale {
 			t.Gen = false
 		}
 	}
@@ -237,6 +277,9 @@ func (c *Codex) lineLocked(t *cxThread, line []byte) {
 		return
 	}
 	ms := ts.UnixMilli()
+	if ms > t.lastEvt {
+		t.lastEvt = ms
+	}
 	p := e.Payload
 	switch e.Type {
 	case "turn_context":

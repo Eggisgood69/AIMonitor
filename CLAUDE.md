@@ -90,7 +90,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.0、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.1、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -385,6 +385,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   續聊較早建立的對話時紀錄寫回建立那天的資料夾：每 3 秒只看最近三天的資料夾，另外每 15 秒把整個 sessions 列一次、收 10 分鐘內有寫入的（`cxOldEvery` / `cxOldRecent`）。
   首行 `session_meta` 整行寫完才算讀過（`metaLocked` 回 false = 下次再讀）：以前先標成讀過，剛好掃到空檔 / 半行的對話之後一直沒燈。
   App 更新時會把舊對話搬成新檔（同一天幾十個、好幾 MB、裡面上千個舊 task 事件）：第一次只讀最後 256 KB；生成中 30 分鐘沒寫紀錄當作已結束（`cxStale`）。
+  **Codex App 26.12 起寫紀錄時檔案修改時間停在建立那一刻**（大小照樣變大，2026-12-12 實測）：以前 cxStale 看修改時間，配對過的對話建立 30 分鐘後再生成，一開始就被判成結束、呼吸燈不亮（1.19.1 修）。
+  → 「最後動靜」= 修改時間、自己看到檔案變大的時間、最後一筆事件時間取最晚（`cxThread.active`）；整個 sessions 列一次時也記大小，變大了就收（續聊修改時間很舊的舊對話）。
   紀錄檔被 Codex 開著，PowerShell 的 `[IO.File]::ReadLines` 會說被占用，Go 的 os.Open / Get-Content 可以讀
 - 正看著 Claude App 裡的 Claude Code 對話時出錯：StopFailure 跟 App 停止鈕消失配對成同一個對話，
   App 那項不要亮完成蓋掉紅燈（state.go `matchClaudeApp`），紅燈亮 8 秒

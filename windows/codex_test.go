@@ -133,6 +133,67 @@ func TestCodexStale(t *testing.T) {
 	}
 }
 
+// Codex App 26.12：寫紀錄時檔案修改時間停在建立那一刻（大小照樣變大）。
+// 建立一小時後續聊：要亮呼吸燈、不能被 cxStale 當成很久沒寫；之後真的很久沒寫才結束
+func TestCodexMtimeStuck(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	created := *f.now
+	stuck := func(kind string) {
+		f.event(kind)
+		os.Chtimes(f.path, created, created)
+	}
+	stuck("task_started")
+	f.merge()
+	f.step(time.Minute)
+	stuck("task_complete")
+	f.merge()
+	f.step(time.Hour)
+	stuck("task_started")
+	if it := findKey(f.merge(), "cx:"); it == nil || !it.Gen {
+		t.Fatalf("修改時間沒變也要算生成中：%+v", it)
+	}
+	f.step(10 * time.Second)
+	if it := findKey(f.merge(), "cx:"); it == nil || !it.Gen {
+		t.Fatalf("下一次掃描還是生成中：%+v", it)
+	}
+	f.step(cxStale + time.Minute)
+	if it := findKey(f.merge(), "cx:"); it == nil || it.Gen {
+		t.Fatalf("真的很久沒寫要結束：%+v", it)
+	}
+}
+
+// 修改時間不變的舊對話（四天前建立）續聊：靠大小變了找到
+func TestCodexResumeOldThreadMtimeStuck(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	old := filepath.Join(filepath.Dir(filepath.Dir(f.path)), "03")
+	os.MkdirAll(old, 0o755)
+	np := filepath.Join(old, filepath.Base(f.path))
+	if err := os.Rename(f.path, np); err != nil {
+		t.Fatal(err)
+	}
+	f.path = np
+	ago := f.now.AddDate(0, 0, -4)
+	os.Chtimes(f.path, ago, ago)
+	f.c = NewCodex(filepath.Dir(filepath.Dir(filepath.Dir(old))))
+	f.c.now = func() time.Time { return *f.now }
+	if it := findKey(f.merge(), "cx:"); it != nil {
+		t.Fatalf("還沒續聊：%+v", it)
+	}
+	f.step(cxOldEvery)
+	f.event("task_started")
+	os.Chtimes(f.path, ago, ago)
+	it := findKey(f.merge(), "cx:")
+	if it == nil || !it.Gen {
+		t.Fatalf("大小變了應該找到、是生成中：%+v", it)
+	}
+	f.step(time.Second)
+	f.event("task_complete")
+	os.Chtimes(f.path, ago, ago)
+	if it := findKey(f.merge(), "cx:"); it == nil || it.Gen || it.FinishedAt == 0 {
+		t.Fatalf("應該完成：%+v", it)
+	}
+}
+
 // 大的舊紀錄只讀最後一段：最後是完成 → 舊的完成（狀態不是生成中）
 func TestCodexTail(t *testing.T) {
 	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)

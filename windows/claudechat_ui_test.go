@@ -222,3 +222,52 @@ func TestChatPlaceholderConsumedByTitle(t *testing.T) {
 		tracked(t, h, "a", "n")
 	})
 }
+
+// 外部審查（2026-12-15）P3：帳號唯一的聊天寫超過 10 分鐘，中間伺服器成功回一次空列表（經過 ui.js）：
+// 以前空列表把 unsettled 清掉，之後原對話已建立超過 10 分鐘又沒有 last_settled_at → 當成改版（-3），完成時不亮
+func TestChatEmptyListKeepsUnsettled(t *testing.T) {
+	h := newChatHarness(t)
+	start := h.now
+	minutes := []float64{0, 1, 11, 11.1, 11.2, 11.3, 11.4, 12}
+	const empty = 3 // 第 11.1 分鐘回空列表
+	var resp []uiResponse
+	for i, m := range minutes {
+		at := start.Add(time.Duration(m * float64(time.Minute)))
+		c := js{"uuid": "c1", "name": "第一個聊天", "created_at": start.Format(time.RFC3339Nano), "updated_at": start.Format(time.RFC3339Nano)}
+		if i == len(minutes)-1 {
+			c["last_settled_at"] = at.Format(time.RFC3339)
+		}
+		data := []js{c}
+		if i == empty {
+			data = []js{}
+		}
+		resp = append(resp, uiResponse{at.Format(http.TimeFormat), js{"data": data}})
+	}
+	const key = "app:claude:bg:第一個聊天"
+	for i, d := range runUIConv(t, resp) {
+		if !d.OK {
+			t.Fatalf("第 %v 分鐘：ui.js 應該回 ok：%+v", minutes[i], d)
+		}
+		h.now = start.Add(time.Duration(minutes[i] * float64(time.Minute)))
+		mode, mon := "code", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "Code 對話"}}
+		if i == 0 {
+			mode, mon = "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "第一個聊天"}}
+		}
+		h.chats.Observe(mon, mode)
+		h.chats.ApplyServer(d.OK, d.Status, d.Now, d.Convs)
+		h.state.ApplyScan(h.chats.Merge(mon))
+		if i == 0 {
+			continue
+		}
+		if st := h.chats.Status(); st["ok"] != true {
+			t.Fatalf("第 %v 分鐘：不該判成格式異常：%v", minutes[i], st)
+		}
+		want := "working"
+		if i == len(minutes)-1 {
+			want = "done"
+		}
+		if got := h.light(key); got != want {
+			t.Fatalf("第 %v 分鐘：要 %s，是 %s", minutes[i], want, got)
+		}
+	}
+}

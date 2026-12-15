@@ -459,3 +459,237 @@ func TestCodexResumeOldThread(t *testing.T) {
 		t.Fatalf("一小時沒動靜的舊對話不該收：%+v", it)
 	}
 }
+
+// 把 fixture 的紀錄檔搬到 day（2026/11/<day>）資料夾、修改時間設成 ago 之前，換一個剛啟動的偵測器（Codex App 26.12：寫紀錄時修改時間不變）
+func (f *cxFixture) moveOld(day string, ago time.Duration) time.Time {
+	dir := filepath.Join(filepath.Dir(filepath.Dir(f.path)), day)
+	os.MkdirAll(dir, 0o755)
+	np := filepath.Join(dir, filepath.Base(f.path))
+	if err := os.Rename(f.path, np); err != nil {
+		f.t.Fatal(err)
+	}
+	f.path = np
+	mt := f.now.Add(-ago)
+	os.Chtimes(f.path, mt, mt)
+	f.restart()
+	return mt
+}
+
+func (f *cxFixture) restart() {
+	f.c = NewCodex(filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(f.path)))))
+	f.c.now = func() time.Time { return *f.now }
+}
+
+// 寫一筆事件，修改時間維持 mt（Codex App 26.12 的行為）
+func (f *cxFixture) eventStuck(kind string, mt time.Time) {
+	f.event(kind)
+	os.Chtimes(f.path, mt, mt)
+}
+
+// 外部審查（2026-12-15）P2：修改時間不變的舊對話在兩次整個列一次（15 秒）之間開始又完成，
+// 第一次讀到就已經是完成：以前被 State 當成「程式剛啟動時看到的舊完成」，不亮、也不算統計
+func TestCodexQuickTurnBetweenWalks(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	mt := f.moveOld("03", 14*time.Hour)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	if fin := s.ApplyScan(f.merge()); len(fin) != 0 {
+		t.Fatalf("啟動時不該有完成：%v", fin)
+	}
+	f.step(time.Second)
+	f.eventStuck("task_started", mt)
+	var fin []string
+	for i := 0; i < 14; i++ { // 每秒掃描一次；第 7 秒完成
+		if i == 6 {
+			f.eventStuck("task_complete", mt)
+		}
+		fin = append(fin, s.ApplyScan(f.merge())...)
+		f.step(time.Second)
+	}
+	fin = append(fin, s.ApplyScan(f.merge())...) // 第 15 秒：整個列一次，大小變了
+	if len(fin) != 1 || fin[0] != "chatgpt" {
+		t.Fatalf("要算一次完成：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.AI != "chatgpt" || fr.St != "done" {
+		t.Fatalf("背景完成要亮：%+v", fr)
+	}
+	done := s.TakeFinished()
+	if len(done) != 1 || done[0].Dur != 6*time.Second {
+		t.Fatalf("統計要記一次、6 秒：%+v", done)
+	}
+	f.step(time.Minute)
+	if fin := s.ApplyScan(f.merge()); len(fin) != 0 {
+		t.Fatalf("同一次完成不能再算：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "done" {
+		t.Fatalf("沒看過要一直亮：%+v", fr)
+	}
+	// 重新啟動：剛才的完成是啟動前的事，不亮
+	f.restart()
+	s = NewState()
+	s.now = func() time.Time { return *f.now }
+	if fin := s.ApplyScan(f.merge()); len(fin) != 0 {
+		t.Fatalf("重新啟動不該再算：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "idle" {
+		t.Fatalf("啟動前的完成不亮：%+v", fr)
+	}
+}
+
+// 外部審查（2026-12-15）P2：AIMonitor 重新啟動時，修改時間停在 14 小時前、正在生成（之後 30 秒都沒寫紀錄）的舊對話要認得
+func TestCodexRestartWhileOldThreadGenerating(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	f.event("task_started")
+	f.event("task_complete")
+	mt := f.moveOld("03", 14*time.Hour)
+	f.eventStuck("task_started", mt)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	for i := 0; i <= 30; i++ {
+		s.ApplyScan(f.merge())
+		if it := findKey(f.merge(), "cx:"); it == nil || !it.Gen {
+			t.Fatalf("第 %d 秒：要是生成中：%+v", i, it)
+		}
+		f.step(time.Second)
+	}
+	if fr := s.BuildFrame(); fr.St != "working" {
+		t.Fatalf("要亮生成中：%+v", fr)
+	}
+	f.eventStuck("task_complete", mt)
+	f.step(time.Second)
+	if fin := s.ApplyScan(f.merge()); len(fin) != 1 {
+		t.Fatalf("完成要算一次：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "done" {
+		t.Fatalf("要亮完成：%+v", fr)
+	}
+}
+
+// 啟動時的檢查不能讓很久以前中斷的對話一直亮（cxStale），也不能把啟動前剛完成的當成新完成
+func TestCodexRestartOldThreadStaleOrDone(t *testing.T) {
+	// 兩小時前開始、之後沒有任何紀錄（App 當掉）：不是生成中
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	mt := f.moveOld("03", 14*time.Hour)
+	f.step(-2 * time.Hour)
+	f.eventStuck("task_started", mt)
+	f.step(2 * time.Hour)
+	f.restart()
+	if it := findKey(f.merge(), "cx:"); it != nil && it.Gen {
+		t.Fatalf("兩小時沒動靜不該是生成中：%+v", it)
+	}
+	// 一分鐘前剛完成：認得這個對話，但不亮
+	g := newCxFixture(t, "02b2c5f2-0000-0000-0000-000000000000", "codex_work_desktop", `"vscode"`)
+	gmt := g.moveOld("03", 14*time.Hour)
+	g.step(-time.Minute)
+	g.eventStuck("task_started", gmt)
+	g.eventStuck("task_complete", gmt)
+	g.step(time.Minute)
+	g.restart()
+	s := NewState()
+	s.now = func() time.Time { return *g.now }
+	if fin := s.ApplyScan(g.merge()); len(fin) != 0 {
+		t.Fatalf("啟動前的完成不算：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "idle" {
+		t.Fatalf("啟動前的完成不亮：%+v", fr)
+	}
+}
+
+// 審查的原始重現：只在第 0 秒、第 15 秒掃描（中間第 1 秒開始、第 7 秒完成，修改時間不變）
+func TestCodexQuickTurnTwoScans(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	mt := f.moveOld("03", 14*time.Hour)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	s.ApplyScan(f.merge())
+	f.step(time.Second)
+	f.eventStuck("task_started", mt)
+	f.step(6 * time.Second)
+	f.eventStuck("task_complete", mt)
+	f.step(8 * time.Second)
+	if fin := s.ApplyScan(f.merge()); len(fin) != 1 {
+		t.Fatalf("finished=%v，要亮完成", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "done" {
+		t.Fatalf("要亮完成：%+v", fr)
+	}
+}
+
+// ChatGPT App 畫面看得到時，畫面那項已經亮過、算過這一輪（兩邊沒同時在生成，配對不起來）：紀錄晚到不能再算一次
+func TestCodexQuickTurnSeenOnScreen(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	mt := f.moveOld("03", 14*time.Hour)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", View: "舊對話"}
+	var fin []string
+	fin = append(fin, s.ApplyScan(f.merge(ui))...)
+	f.step(time.Second)
+	f.eventStuck("task_started", mt)
+	ui.Gen, ui.GenSince = true, f.now.UnixMilli()
+	for i := 1; i < 15; i++ {
+		if i == 7 {
+			f.eventStuck("task_complete", mt)
+			ui.Gen, ui.FinishedAt = false, f.now.UnixMilli()
+		}
+		fin = append(fin, s.ApplyScan(f.merge(ui))...)
+		f.step(time.Second)
+	}
+	fin = append(fin, s.ApplyScan(f.merge(ui))...)
+	if findKey(f.merge(ui), "cx:") == nil {
+		t.Fatal("第 15 秒應該找到紀錄")
+	}
+	if len(fin) != 1 {
+		t.Fatalf("同一輪只能算一次：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "done" || len(fr.O) != 0 {
+		t.Fatalf("只亮一個完成：%+v", fr)
+	}
+	if done := s.TakeFinished(); len(done) != 1 {
+		t.Fatalf("統計只算一次：%+v", done)
+	}
+}
+
+// 同上，但生成途中把 ChatGPT App 視窗關掉（縮到系統匣）：畫面停在生成中，完成要由紀錄亮（只亮一個、只算一次），打開視窗看了才熄
+func TestCodexQuickTurnWindowHidden(t *testing.T) {
+	f := newCxFixture(t, cxID, "codex_work_desktop", `"vscode"`)
+	mt := f.moveOld("03", 14*time.Hour)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", View: "舊對話"}
+	var fin []string
+	fin = append(fin, s.ApplyScan(f.merge(ui))...)
+	f.step(time.Second)
+	f.eventStuck("task_started", mt)
+	ui.Gen, ui.GenSince = true, f.now.UnixMilli()
+	for i := 1; i < 15; i++ {
+		if i == 3 {
+			ui.Hidden = true // 畫面停在生成中
+		}
+		if i == 7 {
+			f.eventStuck("task_complete", mt)
+		}
+		fin = append(fin, s.ApplyScan(f.merge(ui))...)
+		f.step(time.Second)
+	}
+	fin = append(fin, s.ApplyScan(f.merge(ui))...)
+	if len(fin) != 1 {
+		t.Fatalf("要算一次完成：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "done" || len(fr.O) != 0 {
+		t.Fatalf("只亮一個完成（不是停住的生成中）：%+v", fr)
+	}
+	if done := s.TakeFinished(); len(done) != 1 || done[0].Dur != 6*time.Second {
+		t.Fatalf("統計只算一次、6 秒：%+v", done)
+	}
+	// 打開視窗看那個對話：8 秒後熄
+	ui = Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "舊對話", FinishedAt: f.now.UnixMilli()}
+	s.ApplyScan(f.merge(ui))
+	f.step(9 * time.Second)
+	if fin := s.ApplyScan(f.merge(ui)); len(fin) != 0 {
+		t.Fatalf("打開視窗不能再算：%v", fin)
+	}
+	if fr := s.BuildFrame(); fr.St != "idle" {
+		t.Fatalf("看過 8 秒後要熄：%+v", fr)
+	}
+}

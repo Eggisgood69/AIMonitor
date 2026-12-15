@@ -38,6 +38,9 @@ type Item struct {
 	Hidden      bool     `json:"hidden"` // 桌面 App 的視窗隱藏了（縮到系統匣）：讀到的畫面停在隱藏那一刻
 
 	doneUntil int64 // 完成 / 錯誤亮到何時；forever = 你還沒看過（背景發生的）
+	// 第一次出現就已經完成，但來源確定是這次執行期間才發生、還沒回報過的完成（Codex 舊對話在兩次掃描之間開始又完成）：
+	// 照樣亮燈、算統計。沒有這個的話第一次出現的完成一律當成程式剛啟動時看到的舊狀態
+	freshFin  bool
 	pairedFin int64 // app:claude：這次完成已經併到對應的 Claude Code 對話
 }
 
@@ -158,27 +161,34 @@ func (s *State) ApplyScan(list []Item) (finished []string) {
 		if prev != nil && prev.Gen && !prev.Review {
 			s.genAcc[it.Key] += dt
 		}
+		newFin := false
 		if prev != nil {
 			it.doneUntil, it.pairedFin = prev.doneUntil, prev.pairedFin
-			if it.FinishedAt != 0 && it.FinishedAt != prev.FinishedAt {
-				finished = append(finished, it.AI)
-				fin := Finish{it.AI, time.Duration(s.genAcc[it.Key]) * time.Millisecond}
-				if it.Key == "app:claude" {
-					s.pending = append(s.pending, pendingFinish{fin, it.FinishedAt})
-				} else {
-					s.done = append(s.done, fin)
-				}
-				s.genAcc[it.Key] = 0
-				if it.Focused {
-					it.doneUntil = nowMs + doneShowWhenViewed.Milliseconds() // 你看著它完成：亮 8 秒
-				} else {
-					it.doneUntil = forever // 背景完成：等你切回去看（或長按 BOOT）才熄
-				}
+			newFin = it.FinishedAt != 0 && it.FinishedAt != prev.FinishedAt
+		} else if it.FinishedAt != 0 && it.freshFin {
+			newFin = true
+			if it.GenSince > 0 && it.GenSince <= it.FinishedAt {
+				s.genAcc[it.Key] = it.FinishedAt - it.GenSince // 沒看到它生成：用來源記的開始、完成時間
 			}
 		} else if it.FinishedAt != 0 && !it.Failed {
 			it.doneUntil = 0 // 程式剛啟動時看到的舊完成狀態不亮
 		} else if it.Failed {
 			it.doneUntil = forever // 錯誤要等你看過（或長按 BOOT）才熄
+		}
+		if newFin {
+			finished = append(finished, it.AI)
+			fin := Finish{it.AI, time.Duration(s.genAcc[it.Key]) * time.Millisecond}
+			if it.Key == "app:claude" {
+				s.pending = append(s.pending, pendingFinish{fin, it.FinishedAt})
+			} else {
+				s.done = append(s.done, fin)
+			}
+			s.genAcc[it.Key] = 0
+			if it.Focused {
+				it.doneUntil = nowMs + doneShowWhenViewed.Milliseconds() // 你看著它完成：亮 8 秒
+			} else {
+				it.doneUntil = forever // 背景完成：等你切回去看（或長按 BOOT）才熄
+			}
 		}
 		if it.Gen {
 			it.doneUntil = 0

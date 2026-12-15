@@ -272,3 +272,61 @@ func TestChatPlaceholderNeedsSingleCandidate(t *testing.T) {
 		t.Fatal("已經靠「未命名」追蹤一個了，網頁版的新對話不該被認進來")
 	}
 }
+
+// unsettled 的清理：連續 chatMissLimit 次不在列表才丟（刪掉了），寫完就丟，關掉同步時清空；
+// 丟掉之後同一個沒有 last_settled_at 的舊對話又出現，照樣當成格式異常
+func TestChatUnsettledCleanup(t *testing.T) {
+	h := newChatHarness(t)
+	cre := h.now.Format(time.RFC3339Nano)
+	conv := serverConv{ID: "c1", Name: "聊天", Updated: cre, Created: cre}
+	apply := func(convs ...serverConv) bool {
+		h.chats.ApplyServer(true, 200, h.now.Format(time.RFC1123), convs)
+		return h.chats.Status()["status"] != -3
+	}
+	unsettled := func() bool {
+		h.chats.mu.Lock()
+		defer h.chats.mu.Unlock()
+		_, ok := h.chats.unsettled["c1"]
+		return ok
+	}
+	if !apply(conv) || !unsettled() {
+		t.Fatal("剛建立、還沒寫完：要記著")
+	}
+	h.now = h.now.Add(11 * time.Minute)
+	for i := 1; i < chatMissLimit; i++ {
+		apply()
+		if !unsettled() {
+			t.Fatalf("空列表 %d 次就丟掉了", i)
+		}
+	}
+	if !apply(conv) || !unsettled() {
+		t.Fatal("回來了：繼續記著、不算異常")
+	}
+	for i := 0; i < chatMissLimit; i++ {
+		apply()
+	}
+	if unsettled() {
+		t.Fatal("連續不在列表要丟")
+	}
+	if apply(conv) {
+		t.Fatal("丟掉之後、建立超過 10 分鐘又沒有 last_settled_at：要當成格式異常")
+	}
+	// 寫完就丟
+	g := newChatHarness(t)
+	h = g
+	cre = h.now.Format(time.RFC3339Nano)
+	conv = serverConv{ID: "c1", Name: "聊天", Updated: cre, Created: cre}
+	apply(conv)
+	done := conv
+	done.Settled, done.HasSettled = h.now.Add(time.Minute).Format(time.RFC3339), true
+	apply(done)
+	if unsettled() {
+		t.Fatal("寫完了要丟")
+	}
+	// 關掉同步：清空
+	apply(conv)
+	h.chats.SetEnabled(false)
+	if unsettled() {
+		t.Fatal("關掉同步要清空")
+	}
+}

@@ -67,7 +67,7 @@ type ClaudeChats struct {
 	tracks     map[string]*chatTrack // 對話 ID →
 	localRun   map[string]int64      // 標題 → App 畫面最後一次說它在跑（停止鈕 / 側邊欄執行中）
 	localFirst map[string]int64      // 標題 → 這一次在跑從什麼時候開始看到
-	unsettled  map[string]bool       // 剛建立時就看過、一直沒有 last_settled_at 的對話 ID（跨過 10 分鐘也不算異常）
+	unsettled  map[string]int        // 剛建立時就看過、一直沒有 last_settled_at 的對話 ID（跨過 10 分鐘也不算異常）→ 連續幾次不在列表
 	awayFirst  map[string]int64      // monitor 記著、不知道狀態的背景聊天 → 第一次看到的時間
 	mode, view string                // monitor 回報的 Claude App 模式、畫面上的對話標題
 	viewHidden bool                  // App 視窗隱藏了（畫面停在隱藏那一刻，view 不可信）
@@ -83,7 +83,7 @@ func NewClaudeChats(now func() time.Time) *ClaudeChats {
 	if now == nil {
 		now = time.Now
 	}
-	return &ClaudeChats{now: now, enabled: true, tracks: map[string]*chatTrack{}, localRun: map[string]int64{}, localFirst: map[string]int64{}, unsettled: map[string]bool{}}
+	return &ClaudeChats{now: now, enabled: true, tracks: map[string]*chatTrack{}, localRun: map[string]int64{}, localFirst: map[string]int64{}, unsettled: map[string]int{}}
 }
 
 func (c *ClaudeChats) SetEnabled(on bool) {
@@ -91,7 +91,7 @@ func (c *ClaudeChats) SetEnabled(on bool) {
 	defer c.mu.Unlock()
 	c.enabled = on
 	if !on {
-		c.tracks = map[string]*chatTrack{}
+		c.tracks, c.unsettled = map[string]*chatTrack{}, map[string]int{}
 		c.everOK, c.failStreak = false, 0
 	}
 }
@@ -292,27 +292,36 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 
 // 欄位不見 = claude.ai 改版了，不用這份資料（不然追蹤中的對話永遠等不到結束、燈一直亮生成中）。
 // 還沒寫完的新對話本來就沒有 last_settled_at：列表裡有任何一個對話有它就好；一個都沒有時（帳號的第一個對話還在寫），
-// 每個都要是剛建立的，或剛建立時就看過、一直還沒寫完的（寫超過 10 分鐘）。舊對話也沒有 = 改版了
+// 每個都要是剛建立的，或剛建立時就看過、一直還沒寫完的（寫超過 10 分鐘）。舊對話也沒有 = 改版了。
+// 記著的對話這次不在列表裡（伺服器偶爾回空列表、被擠出前 30 個）先留著，跟 tracks 一樣連續 chatMissLimit 次才丟：
+// 以前一次空列表就清掉，之後原對話回來時已建立超過 10 分鐘，被當成改版（-3），完成燈也沒亮。寫完（有 last_settled_at）就丟
 func (c *ClaudeChats) schemaOKLocked(convs []serverConv, sNow time.Time, okNow bool) bool {
 	if !okNow {
 		sNow = c.now()
 	}
 	any, allNew := false, true
-	next := map[string]bool{}
+	next := map[string]int{}
+	present := map[string]bool{}
 	for _, v := range convs {
+		present[v.ID] = true
 		if v.HasSettled || v.Settled != "" {
 			any = true
 			continue
 		}
 		cre, okC := parseServerTime(v.Created)
-		if c.unsettled[v.ID] || okC && sNow.Sub(cre) < chatFreshAge {
-			next[v.ID] = true
+		if _, known := c.unsettled[v.ID]; known || okC && sNow.Sub(cre) < chatFreshAge {
+			next[v.ID] = 0
 		} else {
 			allNew = false
 		}
 	}
 	if !any && !allNew {
 		return false
+	}
+	for id, miss := range c.unsettled {
+		if !present[id] && miss+1 < chatMissLimit {
+			next[id] = miss + 1
+		}
 	}
 	c.unsettled = next
 	return true

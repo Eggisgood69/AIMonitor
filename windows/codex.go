@@ -36,6 +36,11 @@ const (
 	// 隔一段時間把整個 sessions 列一次（61 個檔約 26 ms），只收最近有寫入的
 	cxOldEvery  = 15 * time.Second
 	cxOldRecent = 10 * time.Minute
+	// 紀錄的事件時間是寫入前產生的：比上次列資料夾早一點點的也算這次才寫的
+	cxLiveSlack = 2 * time.Second
+	// 啟動時看一眼舊紀錄檔最後一行的時間：先讀結尾 8 KB，最後一行太長（實測最長約 5 KB）才讀 64 KB
+	cxPeekSmall = 8 << 10
+	cxPeekLarge = 64 << 10
 )
 
 type cxThread struct {
@@ -51,10 +56,13 @@ type cxThread struct {
 	size       int64     // 上次看到的檔案大小
 	grewAt     time.Time // 自己看到檔案變大的時間（不是第一次讀）
 	lastEvt    int64     // 讀到的最後一筆事件時間（ms）
-	started    bool             // 已經讀過開頭的 session_meta
-	midLine    bool             // 從檔案中間開始讀：第一行不完整，跳過
-	reviewer   string           // 這一輪的 approvals_reviewer：user =「要求核准」、auto_review =「代我核准」
-	asks       map[string]int64 // 要你核准的工具呼叫（call_id → 送出時間），有結果就移除
+	// 事件時間在這之後的完成是 AIMonitor 還沒機會看到的（上次列資料夾之後才寫的）；啟動時看到的 = 啟動那一刻，之前的都是舊完成
+	liveFrom int64
+	finLive  bool             // FinishedAt 是 liveFrom 之後的完成：第一次送出就已經完成時，State 照樣亮燈、算統計
+	started  bool             // 已經讀過開頭的 session_meta
+	midLine  bool             // 從檔案中間開始讀：第一行不完整，跳過
+	reviewer string           // 這一輪的 approvals_reviewer：user =「要求核准」、auto_review =「代我核准」
+	asks     map[string]int64 // 要你核准的工具呼叫（call_id → 送出時間），有結果就移除
 }
 
 type Codex struct {
@@ -105,6 +113,7 @@ func (c *Codex) refreshLocked() {
 		return
 	}
 	if now.Sub(c.listAt) >= cxListEvery {
+		live := cxLiveSince(c.listAt, now)
 		c.listAt = now
 		// 資料夾是對話開始的日期（本地時間）：今天、昨天、前天（跨午夜還在用的對話）
 		for d := 0; d < 3; d++ {
@@ -116,12 +125,13 @@ func (c *Codex) refreshLocked() {
 					continue
 				}
 				if fi, err := os.Stat(f); err == nil && now.Sub(fi.ModTime()) < cxKeep {
-					c.threads[f] = &cxThread{}
+					c.threads[f] = &cxThread{liveFrom: live}
 				}
 			}
 		}
 	}
 	if now.Sub(c.oldAt) >= cxOldEvery {
+		live := cxLiveSince(c.oldAt, now)
 		c.oldAt = now
 		first := c.sizes == nil
 		sizes := map[string]int64{}
@@ -137,12 +147,21 @@ func (c *Codex) refreshLocked() {
 			if _, ok := c.threads[p]; ok {
 				return nil
 			}
-			// 修改時間最近，或上次列的時候就在、現在變大了（新版 Codex 的修改時間不會變）
+			// 修改時間最近，或上次列的時候就在、現在變大了（新版 Codex 的修改時間不會變）。
+			// 兩次列之間開始又完成的一輪，第一次讀到就已經完成：liveFrom 讓它照樣亮燈（不然被當成舊完成）
 			prev, had := c.sizes[p]
 			if now.Sub(fi.ModTime()) < cxOldRecent {
-				c.threads[p] = &cxThread{}
+				c.threads[p] = &cxThread{liveFrom: live}
 			} else if !first && (!had || prev != fi.Size()) {
-				c.threads[p] = &cxThread{grewAt: now} // 算一次動靜：不然修改時間很舊、還沒讀到事件，下面就先刪掉了
+				c.threads[p] = &cxThread{grewAt: now, liveFrom: live} // 算一次動靜：不然修改時間很舊、還沒讀到事件，下面就先刪掉了
+			} else if first {
+				// 啟動（或更新後重開）：修改時間不可靠，也沒有上次的大小可比，正在生成的舊對話要看紀錄最後一行的時間。
+				// 超過 cxStale 沒寫的就算在生成也會被當成結束，不用收；看不出時間的（最後一行太長）讀一次再說
+				if ts, ok := cxPeekLast(p, fi.Size()); !ok {
+					c.threads[p] = &cxThread{liveFrom: live}
+				} else if now.Sub(ts) < cxStale {
+					c.threads[p] = &cxThread{lastEvt: ts.UnixMilli(), liveFrom: live}
+				}
 			}
 			return nil
 		})
@@ -158,10 +177,7 @@ func (c *Codex) refreshLocked() {
 			t.grewAt = now
 		}
 		t.size = fi.Size()
-		if now.Sub(fi.ModTime()) > cxKeep && now.Sub(t.active()) > cxKeep && !t.Gen {
-			delete(c.threads, path)
-			continue
-		}
+		// 先讀再決定要不要丟掉：啟動時看不出最後一行時間的舊對話要讀過才知道（讀過、沒變的不會再讀）
 		if fi.Size() != t.off || !fi.ModTime().Equal(t.mod) {
 			c.readLocked(path, t, fi.Size())
 			t.mod = fi.ModTime()
@@ -169,7 +185,60 @@ func (c *Codex) refreshLocked() {
 		if t.Gen && now.Sub(t.active()) > cxStale {
 			t.Gen = false
 		}
+		if now.Sub(fi.ModTime()) > cxKeep && now.Sub(t.active()) > cxKeep && !t.Gen {
+			delete(c.threads, path)
+		}
 	}
+}
+
+// 上次列資料夾的時間（留 cxLiveSlack）；第一次（剛啟動）= 現在：啟動前的完成都是舊的
+func cxLiveSince(prev, now time.Time) int64 {
+	if prev.IsZero() {
+		return now.UnixMilli()
+	}
+	return prev.Add(-cxLiveSlack).UnixMilli()
+}
+
+// 紀錄檔最後一行（看得到開頭的）的時間。每行開頭都是 {"timestamp":"…"；只讀結尾一小段
+func cxPeekLast(path string, size int64) (time.Time, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	defer f.Close()
+	prefix := []byte(`{"timestamp":"`)
+	for _, n := range []int64{cxPeekSmall, cxPeekLarge} {
+		off := size - n
+		if off < 0 {
+			off = 0
+		}
+		buf := make([]byte, size-off)
+		m, _ := f.ReadAt(buf, off)
+		buf = buf[:m]
+		var best time.Time
+		for i := 0; i < len(buf); {
+			if (i > 0 || off == 0) && bytes.HasPrefix(buf[i:], prefix) {
+				rest := buf[i+len(prefix):]
+				if q := bytes.IndexByte(rest, '"'); q > 0 {
+					if ts, err := time.Parse(time.RFC3339Nano, string(rest[:q])); err == nil && ts.After(best) {
+						best = ts
+					}
+				}
+			}
+			nl := bytes.IndexByte(buf[i:], '\n')
+			if nl < 0 {
+				break
+			}
+			i += nl + 1
+		}
+		if !best.IsZero() {
+			return best, true
+		}
+		if off == 0 {
+			break
+		}
+	}
+	return time.Time{}, false
 }
 
 // 讀紀錄檔新增的部分（只處理完整的行；寫到一半的那行等下次）
@@ -312,10 +381,9 @@ func (c *Codex) lineLocked(t *cxThread, line []byte) {
 		}
 		t.asks = nil
 	case "task_complete":
-		if t.Gen {
-			t.FinishedAt = ms
-		} else if t.FinishedAt == 0 {
-			t.FinishedAt = ms // 只讀到最後一段、沒看到開始：記下完成時間（舊的完成不會亮燈）
+		if t.Gen || t.FinishedAt == 0 {
+			// 沒看到開始（只讀到最後一段）時也記下完成時間：舊的完成不會亮燈（finLive 是 false）
+			t.FinishedAt, t.finLive = ms, ms >= t.liveFrom
 		}
 		t.Gen, t.asks = false, nil
 	case "turn_aborted":
@@ -344,6 +412,25 @@ func cxShort(id string) string {
 		return id[len(id)-8:] // 前幾碼是時間，同一分鐘開的對話都一樣
 	}
 	return id
+}
+
+// ChatGPT App 畫面上的同一輪（時間跟紀錄差不到 cxPairWindow）：
+// done = 畫面已經看到它完成；genTitle = 畫面還停在它的生成中（那個畫面項目的標題）
+func cxUITurn(list []Item, t *cxThread) (done bool, genTitle string) {
+	w := cxPairWindow.Milliseconds()
+	near := func(a, b int64) bool { return a != 0 && b != 0 && a-b > -w && a-b < w }
+	for _, it := range list {
+		if !strings.HasPrefix(it.Key, "app:chatgpt") {
+			continue
+		}
+		if !it.Gen && near(it.FinishedAt, t.FinishedAt) {
+			return true, ""
+		}
+		if it.Gen && near(it.GenSince, t.GenSince) {
+			genTitle = chatgptUITitle(it)
+		}
+	}
+	return false, genTitle
 }
 
 // ChatGPT App 畫面項目代表的對話標題
@@ -376,8 +463,17 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 		}
 		byID[t.ID] = t
 		rv, rvSince := t.logReview(nowMs)
+		if t.finLive && t.Desktop {
+			done, genTitle := cxUITurn(list, t)
+			if done {
+				t.finLive = false // ChatGPT App 畫面已經亮過、算過這一輪（兩邊沒同時在生成，配對不起來）
+			} else if genTitle != "" && c.pairs[genTitle] == "" {
+				// 畫面還停在這一輪的生成中（視窗隱藏、畫面停住，或畫面比紀錄晚）：配對，由紀錄這一項亮完成，畫面那項不送
+				c.pairs[genTitle] = t.ID
+			}
+		}
 		cx[t.ID] = &Item{Key: "cx:" + cxShort(t.ID), AI: "chatgpt", Gen: t.Gen, GenSince: t.GenSince, FinishedAt: t.FinishedAt,
-			Review: rv, ReviewSince: rvSince, Buttons: []string{label}}
+			Review: rv, ReviewSince: rvSince, Buttons: []string{label}, freshFin: t.finLive && t.FinishedAt != 0}
 		order = append(order, t.ID)
 	}
 	for title, id := range c.pairs {

@@ -30,12 +30,15 @@ type chatgptUsage struct {
 	Len5, LenW int64 // 時窗長度（秒），0 = 不知道
 }
 
+// 重置時間（epoch 秒，以這台電腦的時鐘為準）。優先用 reset_after_seconds（還剩幾秒）加上電腦現在的時間：
+// reset_at 是伺服器時鐘，電腦時鐘不準時（實測快約 2 分 20 秒），state.go 用電腦時鐘判斷「已過重置時間」，
+// 會在伺服器真正重置前就把額度歸零、跟 ChatGPT 自己顯示的不一樣（1.19.3）
 func (w *chatgptWindow) reset(now time.Time) int64 {
+	if w.ResetAfterSeconds != nil {
+		return now.Unix() + int64(*w.ResetAfterSeconds+0.5)
+	}
 	if w.ResetAt > 0 {
 		return int64(w.ResetAt)
-	}
-	if w.ResetAfterSeconds != nil {
-		return now.Unix() + int64(*w.ResetAfterSeconds)
 	}
 	return 0
 }

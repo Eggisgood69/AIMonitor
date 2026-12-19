@@ -90,7 +90,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.2、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.3、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -281,7 +281,10 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
 - 背景 WebView 省記憶體（providers_windows.go 開頭）：完整網頁一個 300-500 MB，平常停在 idle 頁——ChatGPT `robots.txt`
   （同網站的小頁面，providers.js 一樣會注入、帶 cookie 打 API），讀不到才開一次完整頁面（30 分鐘最多一次）；Gemini 讀的時候才開 `/usage`，讀完換 `about:blank`。
   完整頁面 90 秒沒讀到就回 idle 頁。實測私有記憶體 1113 → 460 MB。Claude 本來就停在 `/api/organizations`（JSON 頁）
-- ChatGPT 的用量其實是 Codex 的額度（wham/usage），ChatGPT 聊天也有上限，但 OpenAI 不公開剩餘量
+- ChatGPT 的用量其實是 Codex 的額度（wham/usage），ChatGPT 聊天也有上限，但 OpenAI 不公開剩餘量。
+  重置時間用 `reset_after_seconds` + 電腦現在的時間（chatgpt.go `reset`，1.19.3），不用 `reset_at`：使用者的電腦時鐘比伺服器快約 2 分 20 秒（2026-12-19 實測），
+  state.go 用電腦時鐘判斷「已過重置時間」就把額度歸零，以前伺服器還沒重置、ChatGPT 還寫 48% 時螢幕已經是 0%。因此每次讀到的重置時間會差一兩秒，`logQuotaChange` 差 1 分鐘內當作沒變。
+  Claude 的 `resets_at` 只有絕對時間，同樣會提早歸零（沒改）
 - 好幾塊螢幕：serialLoop 每 2 秒看插著的埠，每個埠一個 `runScreen` 連線，`queueFrameEach` 把同一張畫面送給每塊螢幕；設定視窗每塊一行（方向 / 亮度 / LED 用「調整哪塊螢幕」選單切換，只接一塊時不顯示選單）。
   方向 / 亮度 / 外接 LED / 自動轉向每塊分開（settings.json 的 `screens`，key = hello 的 `id`，舊韌體用埠名稱；screenset.go）：
   frame 裡的 rot / bri / led / arot 依螢幕換掉；沒設過的項目用共用值（`rotation` / `brightness` / `led` / `noAutoRot`）。設定視窗指令 `scr:<key>:<bri|rot|led>:<值>`（rot 可以是 `auto`）
@@ -452,5 +455,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   要加的話：parseClaudeUsage 多讀這一項，額度曲線多一條線、狀態分頁 Claude 額度卡片多一行
 - Claude Duet 額度（使用者 2026-12-11 說先暫停）：同一份用量回應的 `maple_sundial`（`used_dollars`、`limit_dollars`、`utilization`、`resets_at`、`ends_at`），
   優惠到 2027-01-08；打算放設定視窗 Claude 卡片「本週」下面一條細長條，螢幕不加
+- ChatGPT App 的 Dot（側邊欄「dot」，會用雲端瀏覽器幫你做事的代理；使用者 2026-12-15 說先不做）：現在偵測不到——沒有「停止」鈕、不寫 `~/.codex/sessions` 紀錄、
+  側邊欄那列只有「dot N 則未讀訊息」沒有「處理中」。開著 Dot 畫面時讀得到：標題下的 StatusBar（Image「正在使用瀏覽器」+ 目前在做的事）、訊息列表底下 StatusBar class `typing-indicator`、
+  瀏覽器卡片的「處理中」。還沒查：切到別的對話時側邊欄有沒有在跑的標記、Dot 跳選項問你時（例如「永久刪除這 2,490 封」）的畫面
 - Cursor Agent 支援：Cursor 有 `~/.cursor/hooks.json`（beforeSubmitPrompt / stop），但沒有「等待允許」事件
 - 其他提案：額度跨過門檻當下主動提醒（現在只有到門檻變紅、重置前 5 分鐘 / 重置時的提醒 reminder.go；使用者 2026-11 說先不做）、夜間自動調暗、生成太久提醒

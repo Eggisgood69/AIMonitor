@@ -398,7 +398,9 @@ func redactIDs(s string) string {
 
 // 額度數字有變才記（追查用；diag 是頁面原文開頭，看得出是哪裡解析錯）。要在 SetQuota 之前呼叫
 func logQuotaChange(ai string, nq Quota, diag string) {
-	if old := state.GetQuota(ai); old != nil && old.P5 == nq.P5 && old.PW == nq.PW && old.R5 == nq.R5 && old.RW == nq.RW {
+	// 重置時間差 1 分鐘內當作沒變：ChatGPT 的重置時間是「還剩幾秒」+ 電腦時間（chatgpt.go），每次讀都會差一兩秒
+	near := func(a, b int64) bool { return abs64(a-b) < 60 }
+	if old := state.GetQuota(ai); old != nil && old.P5 == nq.P5 && old.PW == nq.PW && near(old.R5, nq.R5) && near(old.RW, nq.RW) {
 		return
 	}
 	ts := func(u int64) string {

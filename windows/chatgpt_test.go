@@ -38,7 +38,22 @@ func TestParseChatGPTUsage(t *testing.T) {
 			raw: `{"user_id":"…","account_id":"…","email":"…","plan_type":"free","rate_limit":{"allowed":true,"limit_reached":false,
 				"primary_window":{"used_percent":0,"limit_window_seconds":2592000,"reset_after_seconds":2592000,"reset_at":1794907216},
 				"secondary_window":null}}`,
-			ok: true, p5: -1, pw: 0, rw: 1794907216, lenw: 2592000, plan: "free",
+			ok: true, p5: -1, pw: 0, rw: 1794812000, lenw: 2592000, plan: "free",
+		},
+		{
+			// 電腦時鐘比伺服器快 140 秒（實際回應，2026-12-19）：reset_at 照伺服器時間，
+			// 重置時刻要用 reset_after_seconds 從電腦現在的時間起算，不然電腦會提早 140 秒當作已重置
+			name: "clock skew",
+			raw: `{"plan_type":"plus","rate_limit":{
+				"primary_window":{"used_percent":48,"limit_window_seconds":18000,"reset_after_seconds":158,"reset_at":1792220018},
+				"secondary_window":{"used_percent":11,"limit_window_seconds":604800,"reset_after_seconds":500375.6,"reset_at":1792720235}}}`,
+			ok: true, p5: 48, pw: 11, r5: 1792220158, rw: 1792720376, len5: 18000, lenw: 604800, plan: "plus",
+		},
+		{
+			// 只有 reset_at（沒有 reset_after_seconds）：照用
+			name: "absolute reset only",
+			raw:  `{"rate_limit":{"primary_window":{"used_percent":9,"limit_window_seconds":18000,"reset_at":1792229000}}}`,
+			ok:   true, p5: 9, pw: -1, r5: 1792229000, len5: 18000,
 		},
 		{
 			// 只有 reset_after_seconds（沒有 reset_at）：從現在起算

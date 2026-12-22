@@ -621,3 +621,26 @@ func TestParseUsageSources(t *testing.T) {
 		t.Fatalf("quota: ok=%v %+v", ok, q)
 	}
 }
+
+// Orca 裡的 Claude Code 對話跟 Claude App 的聊天剛好同時完成：是兩件事，各亮各的、各算一次
+func TestOrcaSessionNotPairedWithClaudeApp(t *testing.T) {
+	s, now := newTestState()
+	app := Item{Key: "app:claude", AI: "claude", Gen: true, GenSince: ms(*now)}
+	cc := Item{Key: "cc:aaaa", AI: "claude", Gen: true, GenSince: ms(*now), notInApp: true}
+	s.ApplyScan([]Item{app, cc})
+	*now = now.Add(20 * time.Second)
+	app.Gen, app.FinishedAt = false, ms(*now)
+	cc.Gen, cc.FinishedAt = false, ms(*now)
+	s.ApplyScan([]Item{app, cc})
+	if l := s.Lights(); l != "app:claude=done cc:aaaa=done" {
+		t.Fatal(l)
+	}
+	if f := s.BuildFrame(); f.St != "done" || len(f.O) != 1 {
+		t.Fatalf("要有兩個燈：%+v", f)
+	}
+	*now = now.Add(5 * time.Second)
+	s.ApplyScan([]Item{app, cc})
+	if n := len(s.TakeFinished()); n != 2 {
+		t.Fatal("統計要算兩次：", n)
+	}
+}

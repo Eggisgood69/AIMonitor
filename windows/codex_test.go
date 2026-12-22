@@ -693,3 +693,145 @@ func TestCodexQuickTurnWindowHidden(t *testing.T) {
 		t.Fatalf("看過 8 秒後要熄：%+v", fr)
 	}
 }
+
+func (f *cxFixture) started(trigger string) {
+	f.write(fmt.Sprintf(`{"timestamp":"%s","type":"event_msg","payload":{"type":"task_started","turn_id":"t1","turn_attribution":{"turn_id":"t1","turn_trigger":"%s"}}}`,
+		f.now.UTC().Format(time.RFC3339Nano), trigger))
+}
+
+// 定時任務自己跑的那一輪：不亮燈、不算完成，畫面上同一個對話的「處理中」也不能接手亮；你自己送的那幾輪照常
+func TestCodexScheduledTurn(t *testing.T) {
+	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	bg := Item{Key: "app:chatgpt:bg:每日整理", AI: "chatgpt", Buttons: []string{"每日整理"}}
+	scan := func() []string { return s.ApplyScan(f.merge(bg)) }
+	run := func(trigger string) (fin []string, during string) {
+		f.step(time.Second)
+		f.started(trigger)
+		bg.Gen, bg.GenSince = true, f.now.UnixMilli()
+		f.step(time.Second)
+		fin = append(fin, scan()...)
+		during = s.Lights()
+		f.step(30 * time.Second)
+		f.event("task_complete")
+		bg.Gen, bg.FinishedAt = false, f.now.UnixMilli()
+		f.step(time.Second)
+		return append(fin, scan()...), during
+	}
+	for i := 0; i < 2; i++ {
+		if fin, l := run("automation_heartbeat_scheduled"); len(fin) != 0 || l != "" || s.Lights() != "" {
+			t.Fatalf("定時的第 %d 輪：完成 %v、生成時 %q、之後 %q", i+1, fin, l, s.Lights())
+		}
+	}
+	if n := len(s.TakeFinished()); n != 0 {
+		t.Fatal("定時的不能算進統計：", n)
+	}
+	// 同一個對話你自己送的：照常亮、算一次
+	if fin, l := run("composer"); len(fin) != 1 || l != "cx:95f1fb40=working" || s.Lights() != "cx:95f1fb40=done" {
+		t.Fatalf("自己送的：完成 %v、生成時 %q、之後 %q", fin, l, s.Lights())
+	}
+	// 還沒看的完成，不會被之後的定時那一輪熄掉、也不會再算一次
+	if fin, l := run("automation_heartbeat_scheduled"); len(fin) != 0 || l != "cx:95f1fb40=done" || s.Lights() != "cx:95f1fb40=done" {
+		t.Fatalf("之後的定時：完成 %v、生成時 %q、之後 %q", fin, l, s.Lights())
+	}
+	if n := len(s.TakeFinished()); n != 1 {
+		t.Fatal("統計應該只有自己送的那一次：", n)
+	}
+	// 定時的那一輪在等你核准：亮黃燈，核准後熄
+	f.step(time.Second)
+	f.started("automation_heartbeat_scheduled")
+	bg.Gen, bg.GenSince, bg.Review, bg.ReviewSince = true, f.now.UnixMilli(), true, f.now.UnixMilli()
+	f.step(time.Second)
+	scan()
+	if l := s.Lights(); l != "cx:95f1fb40=review" {
+		t.Fatal("等你核准要亮黃燈：", l)
+	}
+	bg.Review = false
+	f.step(time.Second)
+	scan()
+	if l := s.Lights(); strings.Contains(l, "review") || strings.Contains(l, "working") {
+		t.Fatal("核准後：", l)
+	}
+}
+
+// 第一次讀到時定時的那一輪已經跑完、畫面先看到它在跑：之後也不能由畫面亮完成
+func TestCodexScheduledSeenLate(t *testing.T) {
+	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	f.started("automation_heartbeat_scheduled")
+	bg := Item{Key: "app:chatgpt:bg:每日整理", AI: "chatgpt", Gen: true, GenSince: f.now.UnixMilli()}
+	f.step(8 * time.Second)
+	f.event("task_complete")
+	s.ApplyScan(f.merge(bg))
+	bg.Gen, bg.FinishedAt = false, f.now.UnixMilli()
+	f.step(2 * time.Second)
+	if fin := s.ApplyScan(f.merge(bg)); len(fin) != 0 || s.Lights() != "" {
+		t.Fatal(fin, s.Lights())
+	}
+}
+
+// Codex App 匯入以前的對話（2026-12-21 實測）：事件時間是匯入的那一刻，不是現在完成的。之後在裡面續聊照常
+func TestCodexImportedThread(t *testing.T) {
+	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
+	s := NewState()
+	s.now = func() time.Time { return *f.now }
+	os.Rename(f.path, f.path+".wait") // 啟動時還沒有這個檔
+	s.ApplyScan(f.merge())
+	f.step(8 * time.Second)
+	os.Rename(f.path+".wait", f.path)
+	for i := 1; i <= 3; i++ {
+		for _, k := range []string{"task_started", "task_complete"} {
+			f.write(fmt.Sprintf(`{"timestamp":"%s","type":"event_msg","payload":{"type":"%s","turn_id":"external-import-turn-%d","started_at":%d}}`,
+				f.now.UTC().Format(time.RFC3339Nano), k, i, f.now.Add(-20*time.Hour).Unix()))
+		}
+	}
+	f.step(4 * time.Second)
+	if fin := s.ApplyScan(f.merge()); len(fin) != 0 || s.Lights() != "" {
+		t.Fatal("匯入的不能亮燈：", fin, s.Lights())
+	}
+	f.step(time.Minute)
+	f.started("composer")
+	f.step(time.Second)
+	s.ApplyScan(f.merge())
+	if l := s.Lights(); l != "cx:95f1fb40=working" {
+		t.Fatal("續聊要亮：", l)
+	}
+	f.step(10 * time.Second)
+	f.event("task_complete")
+	f.step(time.Second)
+	if fin := s.ApplyScan(f.merge()); len(fin) != 1 {
+		t.Fatal("續聊完成要算：", fin)
+	}
+}
+
+// Orca 的 Codex（originator 是 orca_desktop）不是 ChatGPT App 的：不跟 ChatGPT 的畫面配對，你在 Orca 打開它才算正在看
+func TestCodexOrca(t *testing.T) {
+	f := newCxFixture(t, cxID, "orca_desktop", `"vscode"`)
+	here, term := false, true
+	f.c.viewing = func(cwd string) bool { return here && cwd == `C:\proj\Demo` }
+	f.c.termFg = func() bool { return term }
+	f.started("composer")
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", View: "別的聊天", Gen: true, GenSince: f.now.UnixMilli(), Focused: true}
+	f.step(time.Second)
+	list := f.merge(ui)
+	if it := findKey(list, "cx:"); findKey(list, "app:chatgpt") == nil || it == nil || !it.Gen || it.Focused {
+		t.Fatalf("不能跟 ChatGPT 畫面配對、前景是終端機也不算在看：%+v", list)
+	}
+	here = true
+	if it := findKey(f.merge(ui), "cx:"); !it.Focused {
+		t.Fatal("Orca 打開它了")
+	}
+	// Codex CLI：跟 Claude Code 一樣，終端機在前景就算在看
+	g := newCxFixture(t, cxID, "codex_cli_rs", `"cli"`)
+	g.c.termFg = func() bool { return term }
+	g.started("composer")
+	if it := findKey(g.merge(), "cx:"); !it.Focused {
+		t.Fatal("終端機在前景")
+	}
+	term = false
+	if it := findKey(g.merge(), "cx:"); it.Focused {
+		t.Fatal("終端機不在前景")
+	}
+}

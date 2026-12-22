@@ -538,3 +538,35 @@ func TestCCAutoPrompt(t *testing.T) {
 		}
 	}
 }
+
+// 題目一出現就要存檔：AIMonitor 這時重開，黃燈要還在（以前變回生成中）
+func TestClaudeCodeAskSaved(t *testing.T) {
+	for _, tool := range []string{"AskUserQuestion", "ExitPlanMode"} {
+		p := filepath.Join(t.TempDir(), "cc.json")
+		c := NewClaudeCode()
+		c.Load(p)
+		c.Handle([]byte(`{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi"}`))
+		c.Handle([]byte(`{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"` + tool + `","tool_input":{}}`))
+		d := NewClaudeCode()
+		d.Load(p)
+		if it := d.Items(); len(it) != 1 || !it[0].Review || !it[0].Asking {
+			t.Fatalf("%s 重開後：%+v", tool, it)
+		}
+	}
+}
+
+// 按允許後的工具結果有好幾 MB（以前只讀 1 MB，整個事件不見、黃燈一直亮）
+func TestClaudeCodeBigToolResult(t *testing.T) {
+	c := NewClaudeCode()
+	c.Handle([]byte(`{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi"}`))
+	c.Handle([]byte(`{"session_id":"s1","hook_event_name":"PermissionRequest"}`))
+	c.Handle([]byte(`{"session_id":"s1","hook_event_name":"Notification","notification_type":"permission_prompt"}`))
+	big := `{"session_id":"s1","hook_event_name":"PostToolUse","tool_response":"` + strings.Repeat("x", 3<<20) + `"}`
+	body, err := ccReadBody(strings.NewReader(big))
+	if err != nil || c.Handle(body) != nil {
+		t.Fatal("讀不完整：", len(body), err)
+	}
+	if c.Items()[0].Review {
+		t.Fatal("你已經允許了，黃燈要熄")
+	}
+}

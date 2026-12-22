@@ -51,3 +51,16 @@ func TestPickFirmwareTarget(t *testing.T) {
 		}
 	}
 }
+
+// 更新失敗後「再試一次」：同一塊螢幕（重開後埠可能換了），不是自動挑
+func TestFwRetryPort(t *testing.T) {
+	scs := []serialStatus{{Port: "COM5", ID: "aaa", Verified: true}, {Port: "COM9", ID: "bbb", Verified: true}}
+	for _, c := range []struct {
+		last serialStatus
+		want string
+	}{{serialStatus{Port: "COM8", ID: "bbb"}, "COM9"}, {serialStatus{Port: "COM8", ID: "ccc"}, "COM8"}, {serialStatus{Port: "COM8"}, "COM8"}, {serialStatus{}, ""}} {
+		if got := fwRetryPort(c.last, scs); got != c.want {
+			t.Errorf("%+v → %q，應該是 %q", c.last, got, c.want)
+		}
+	}
+}

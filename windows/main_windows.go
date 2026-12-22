@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.3"
+const version = "1.19.4"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -93,11 +94,20 @@ func loadSettings() {
 	settingsMu.Unlock()
 }
 
+var saveMu sync.Mutex // 好幾個地方會同時存：一個寫完才換下一個
+
 func saveSettings() {
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	settingsMu.Lock()
-	b, _ := json.MarshalIndent(settings, "", "  ")
+	b, err := json.MarshalIndent(settings, "", "  ")
 	settingsMu.Unlock()
-	os.WriteFile(filepath.Join(appDir, "settings.json"), b, 0o644)
+	if err == nil {
+		err = writeFileAtomic(filepath.Join(appDir, "settings.json"), b)
+	}
+	if err != nil {
+		logf("save settings: %v", err)
+	}
 }
 
 func brightness() int {
@@ -126,6 +136,7 @@ var (
 	diagMu       sync.Mutex
 	monitorDiag  string
 	usageErr     string
+	usageTmp     bool          // usageErr 是 claude.ai 暫時沒有回應（不是登入或格式的問題），會自己再試
 	usageSources []UsageSource // Claude 本週用量依來源分（每次讀到用量就換掉，nil = 沒有資料）
 )
 
@@ -349,7 +360,8 @@ func runMonitor(onScan func([]Item, string)) {
 			var d struct {
 				Items []Item `json:"items"`
 				Diag  string `json:"diag"`
-				FG    string `json:"fg"` // 前景視窗的行程名稱
+				FG    string `json:"fg"`     // 前景視窗的行程名稱
+				FGP   string `json:"fgPath"` // 前景是 Orca 時它的執行檔位置
 				UIA   bool   `json:"uia"`
 				CMode string `json:"cmode"` // Claude App 的模式（chat / code）
 			}
@@ -361,6 +373,7 @@ func runMonitor(onScan func([]Item, string)) {
 				}
 				diagMu.Unlock()
 				claudeCode.SetForeground(d.FG)
+				orcaView.SetForeground(orcaCLI(d.FGP, fileExists))
 				onScan(d.Items, d.CMode)
 			}
 		}
@@ -1038,6 +1051,14 @@ func subclassClose() {
 	oldWndProc, _, _ = procSetWindowLong.Call(hwnd, gwlpWndProc, cb)
 }
 
+// 建立 WebView2 視窗時先暫停垃圾回收：go-webview2 把資料夾路徑的指標轉成整數交給 WebView2Loader，GC 看不到還有人在用，
+// 剛好在那時候回收的話路徑會變成別的內容。2026-11-09 發生過一次：%LOCALAPPDATA%\AIMonitor 多了一個亂碼資料夾
+// （名稱是當時正在讀的 Claude 紀錄），那次等於全新的瀏覽器、每一家都變成沒登入。建立完（一兩秒）就恢復
+func newWebView(o webview2.WebViewOptions) webview2.WebView {
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	return webview2.NewWithOptions(o)
+}
+
 func pollUsage() {
 	if wv == nil {
 		return
@@ -1059,7 +1080,15 @@ func onUsage(raw string) {
 	if d.Error != "" {
 		logf("usage error: %s", d.Error)
 		diagMu.Lock()
-		usageErr = "JS 錯誤：" + d.Error
+		usageErr, usageTmp = "JS 錯誤："+d.Error, false
+		diagMu.Unlock()
+		return
+	}
+	if d.Login == nil && d.Status != 0 {
+		// claude.ai 暫時出錯（429、5xx）：不知道有沒有登入，維持原本的狀態，下次再讀
+		logf("usage: claude.ai HTTP %d, will retry", d.Status)
+		diagMu.Lock()
+		usageErr, usageTmp = fmt.Sprintf("HTTP %d", d.Status), true
 		diagMu.Unlock()
 		return
 	}
@@ -1086,6 +1115,7 @@ func onUsage(raw string) {
 			q, ok = parseClaudeUsage(d.Usage)
 		}
 		diagMu.Lock()
+		usageTmp = false
 		if ok {
 			usageErr = ""
 		} else {
@@ -1284,13 +1314,13 @@ func uiStatusJSON() string {
 		qj = map[string]interface{}{"p5": q.P5, "pw": q.PW, "r5": q.R5, "rw": q.RW, "age": int(time.Since(q.T).Seconds())}
 	}
 	diagMu.Lock()
-	md, ue := monitorDiag, usageErr
+	md, ue, ut := monitorDiag, usageErr, usageTmp
 	srcs := append([]UsageSource{}, usageSources...) // 複製：解鎖後才編 JSON
 	diagMu.Unlock()
 	b, _ := json.Marshal(map[string]interface{}{
 		"version": version, "releaseYear": releaseYear, "author": author, "serial": ss, "screens": screenViews(scs), "login": ls, "quota": qj,
 		"items": state.Snapshot(), "frame": lf, "autostart": autostartEnabled(),
-		"monitor": md, "usageErr": ue, "saverMin": saverMin(), "saverSec": saverSec(), "brightness": brightness(), "remindAt": int(remindThreshold()), "today": statsToday(), "week": statsWeek(), "claudeCode": claudeCodeStatus(), "rotation": rotation(), "autoRot": autoRot(), "led": ledPct(),
+		"monitor": md, "usageErr": ue, "usageTmp": ut, "saverMin": saverMin(), "saverSec": saverSec(), "brightness": brightness(), "remindAt": int(remindThreshold()), "today": statsToday(), "week": statsWeek(), "claudeCode": claudeCodeStatus(), "rotation": rotation(), "autoRot": autoRot(), "led": ledPct(),
 		"providers": providersStatus(), "firmware": firmwareStatus(), "appUpdate": appUpdateStatus(), "extension": extensionStatus(),
 		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(), "usageSources": srcs,
 	})
@@ -1323,15 +1353,16 @@ func main() {
 	go wifiLoop()
 	go runMonitor(func(items []Item, cmode string) {
 		claudeChats.Observe(items, cmode)
-		afterScan(state.ApplyScan(mergedScan(items)), false)
+		afterScan(applyScan(items), false)
 	})
+	go orcaLoop()
 	go func() { // 每秒重算（經過時間、綠燈過期），變化才送；至少每 3 秒送一次當心跳
 		for range time.Tick(time.Second) {
 			pushFrame(false)
 		}
 	}()
 
-	wv = webview2.NewWithOptions(webview2.WebViewOptions{
+	wv = newWebView(webview2.WebViewOptions{
 		DataPath:      filepath.Join(appDir, "WebView2"),
 		AutoFocus:     true,
 		WindowOptions: webview2.WindowOptions{Title: appTitle, Width: 460, Height: 700, Center: true},

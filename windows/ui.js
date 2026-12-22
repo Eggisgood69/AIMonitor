@@ -9,7 +9,8 @@
   window.__aimonPoll = async function () {
     try {
       const r = await fetch("/api/organizations", { credentials: "include", cache: "no-store" });
-      if (!r.ok) { await window.aimonUsage(JSON.stringify({ login: false, status: r.status })); return; }
+      // 401 / 403 = 沒登入；其他（429、5xx）是 claude.ai 暫時出錯，不知道有沒有登入：只回報狀態碼（以前也當成沒登入，畫面會叫人重新登入）
+      if (!r.ok) { await window.aimonUsage(JSON.stringify(r.status === 401 || r.status === 403 ? { login: false, status: r.status } : { status: r.status })); return; }
       let orgs = await r.json();
       if (!Array.isArray(orgs) || !orgs.length) { await window.aimonUsage(JSON.stringify({ login: false, status: 0 })); return; }
       // 有聊天功能的組織優先；逐一嘗試，直到拿到用量
@@ -259,7 +260,7 @@
 
   <section data-pane="wifi">
   <div id="wifibox"></div>
-  <div class="hint" style="padding:0 4px 12px">連上後螢幕接充電器也能顯示（跟電腦同一個網路）。只支援 2.4 GHz；麥克風、更新韌體要插 USB。</div>
+  <div class="hint" style="padding:0 4px 12px">連上後螢幕接充電器也能顯示（跟電腦同一個網路）。只支援 2.4 GHz；麥克風要插 USB。</div>
   </section>
 
   <section data-pane="settings">
@@ -457,6 +458,11 @@
       $("login").onclick = () => window.aimonCmd("login");
     } else if (q && q.p5 >= 0) {
       $("quota").innerHTML = quotaBlock("claude", "5 小時", q.p5, q.r5, "本週", q.pw, q.rw);
+    } else if (s.usageErr && s.usageTmp) {
+      $("quota").innerHTML = `<span class="dot" style="background:var(--yel)"></span>claude.ai 暫時沒有回應
+        <div class="hint">${H(s.usageErr)}，稍後會自動再試。</div>
+        <div class="btns" style="margin-top:8px"><button id="retry">重新讀取</button></div>`;
+      $("retry").onclick = () => window.aimonCmd("poll");
     } else if (s.usageErr) {
       $("quota").innerHTML = `<span class="dot" style="background:var(--red)"></span>讀取失敗
         <div class="hint">已登入，但讀不到用量。請把這段截圖給開發者：</div>
@@ -501,7 +507,7 @@
     if (fw.running) {
       $("fw").innerHTML = `${fw.port ? fw.port + "：" : ""}${fw.msg || "更新中…"} ${fw.progress}%<div class="bar"><i style="width:${fw.progress}%;background:var(--blue)"></i></div><div class="hint">請不要拔掉${(fw.port || "").startsWith("WiFi") ? "螢幕的電源" : " USB"}</div>`;
     } else if (fw.err) {
-      $("fw").innerHTML = `<span class="bad">更新失敗：${fw.err}</span><div class="btns" style="margin-top:8px"><button data-cmd="fwupdate${fw.port ? ":" + fw.port : ""}">再試一次</button></div>`;
+      $("fw").innerHTML = `<span class="bad">更新失敗：${H(fw.err)}</span><div class="btns" style="margin-top:8px"><button data-cmd="fwupdate${fw.port ? ":" + H(fw.port) : ""}">再試一次</button></div>`;
     } else if (fw.msg) {
       $("fw").innerHTML = `<span class="ok">${fw.msg}</span>`;
     } else if (!scr.length) {
@@ -561,7 +567,7 @@
     // 說明這個開關讀什麼（標題與時間，不讀內容），以及最近一次讀得到嗎
     $("chatsyncst").textContent = !cs.enabled ? "關閉：Code 模式時聊天的燈不亮，切回聊天模式才補上"
       : "Claude App 的聊天在跑時讀對話標題與時間（不讀內容），Code 模式時也能亮燈" +
-        (cs.everOK && !cs.ok ? "。最近讀不到（" + Number(cs.status || 0) + "），先用畫面偵測" : "");
+        (cs.failing ? "。最近讀不到（" + Number(cs.status || 0) + "），先用畫面偵測" : "");
     renderAppUpdate(s.appUpdate || {}, s.version);
     const sv = $("saver");
     if (document.activeElement !== sv) {

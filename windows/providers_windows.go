@@ -114,7 +114,7 @@ func createProviders() {
 		{ai: "chatgpt", name: "ChatGPT", url: "https://chatgpt.com/", idle: "https://chatgpt.com/robots.txt"},
 		{ai: "gemini", name: "Gemini", url: "https://gemini.google.com/usage", idle: "about:blank", full: true},
 	} {
-		w := webview2.NewWithOptions(webview2.WebViewOptions{
+		w := newWebView(webview2.WebViewOptions{
 			DataPath:      filepath.Join(appDir, "WebView2"),
 			AutoFocus:     true,
 			WindowOptions: webview2.WindowOptions{Title: p.name + " 登入 — " + appTitle, Width: 520, Height: 760, Center: true},

@@ -84,6 +84,7 @@ $bgGpt = @{}        # ChatGPT App 背景對話：標題 -> 狀態
 $appWins = @{}      # 桌面 App -> 看過的主視窗 handle（視窗隱藏後還能繼續讀）
 $tracked = @{}      # 瀏覽器視窗 hwnd -> $true（前景過的視窗，切走後仍持續追蹤，才能偵測到「背景完成」）
 $omni = @{}         # 瀏覽器視窗 hwnd -> 網址列元素（快取，避免每次搜尋整個畫面）
+$claudeWins = @{}   # Claude App 的聊天視窗 hwnd -> $true（Test-ClaudeWindow 確認過的，不用每次再找網頁）
 
 # Claude App 自己的畫面 = 視窗裡最大的 claude.ai 網頁：App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組「Claude / Code」模式按鈕、
 # 側邊欄、停止鈕，混進來會讀錯（2026-11-21 實測：兩組模式按鈕一組選 Code、一組選 Claude）。兩個都是 claude.ai，只能看大小：App 的佔滿整個視窗
@@ -104,6 +105,24 @@ function Get-ClaudeRoot([IntPtr]$hwnd) {
   } catch {}
   if ($best) { return $best }
   return $root
+}
+
+# 這個視窗是不是 Claude App 的聊天視窗。App 的語音輸入有一個浮動小視窗（網頁是 claude-ui-generated://page/so-hud/…），
+# 在別的程式裡講話時也會跳出來、變成行程的主視窗，講完那 1-2 秒上面有一顆就叫「Stop」的按鈕（2026-12-22 實測）：
+# 以前照樣讀它的按鈕，每講一次話就多一次「生成中 → 完成」（綠燈誤亮、今日統計多算）。按鈕名稱跟真的停止鈕一樣，只能看視窗。
+# 有網頁但都不是 claude.ai = 不是聊天；一個網頁都讀不到（剛打開）就照舊讀整個視窗
+function Test-ClaudeWindow([IntPtr]$hwnd) {
+  $k = [string]$hwnd
+  if ($claudeWins.ContainsKey($k)) { return $true }
+  $other = 0
+  try {
+    foreach ($d in $UIA::FromHandle($hwnd).FindAll([System.Windows.Automation.TreeScope]::Descendants, $docCond)) {
+      try { $u = [string]$d.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { continue }
+      if ($u -match '^https://claude\.ai/') { $claudeWins[$k] = $true; return $true }
+      if ($u) { $other++ }
+    }
+  } catch {}
+  return $other -eq 0
 }
 
 function Get-ButtonNames([IntPtr]$hwnd, [string]$ai = '') {
@@ -477,6 +496,10 @@ function Scan {
       if ($ids -contains [int]$wp) { $hs += $h }
     }
     $appWins[$a.ai] = $hs
+    if ($a.ai -eq 'claude') {
+      foreach ($k in @($claudeWins.Keys)) { if (-not [AimonWin]::IsWindow([IntPtr][long]$k)) { $claudeWins.Remove($k) } }
+      $hs = @($hs | Where-Object { Test-ClaudeWindow $_ })   # 語音輸入的浮動小視窗等不是聊天的視窗不讀
+    }
     $wins = @($hs | ForEach-Object { [pscustomobject]@{ MainWindowHandle = $_ } })
     # 全部視窗都隱藏了：讀到的畫面停在隱藏那一刻（Chromium 不再更新），讓 AIMonitor 知道（Codex 改看紀錄）
     $hidden = -not ($hs | Where-Object { [AimonWin]::IsWindowVisible($_) })
@@ -528,9 +551,12 @@ function Scan {
   foreach ($key in @($items.Keys)) { if ($items[$key].seen -ne $now) { $items.Remove($key) } }
   $script:diagText = ($diag -join ' ｜ ')
   $script:fgName = $fgName
+  # Orca（跑 Claude Code / Codex 的程式）在前景：它的位置用來找 orca 指令，問它你正在看哪個工作區（orca.go）
+  $script:fgPath = if ($fgName -eq 'orca') { [string]$fgProc.Path } else { '' }
 }
 $script:diagText = ''
 $script:fgName = ''
+$script:fgPath = ''
 $script:chatView = ''
 $script:chatViewBusy = $false
 $script:chatViewWait = $false
@@ -551,7 +577,7 @@ function Get-StateJson {
                          review = $s.review; reviewSince = $s.reviewSince; finishedAt = $s.finishedAt; failed = [bool]$s.failed; msg = [string]$s.msg; view = [string]$s.view; hidden = [bool]$s.hidden; buttons = @($s.buttons) }
   }
   # cmode：Claude App 目前的模式（chat / code / 空白 = 讀不到），AIMonitor 用來判斷你是不是正看著某個聊天（claudechat.go）
-  return (ConvertTo-Json -InputObject ([ordered]@{ t = (Now-Ms); items = @($list); diag = $script:diagText; fg = $script:fgName; uia = [bool]$UIA; cmode = $script:claudeMode }) -Depth 4 -Compress)
+  return (ConvertTo-Json -InputObject ([ordered]@{ t = (Now-Ms); items = @($list); diag = $script:diagText; fg = $script:fgName; fgPath = $script:fgPath; uia = [bool]$UIA; cmode = $script:claudeMode }) -Depth 4 -Compress)
 }
 
 # ---- 主迴圈 ----

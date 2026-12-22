@@ -36,6 +36,7 @@ var (
 	fwProgress int
 	fwMsg      string
 	fwErr      string
+	fwLast     serialStatus        // 這次更新的是哪塊螢幕：失敗後按「再試一次」要對同一塊（好幾塊時以前會自動挑，可能換成別塊）
 	fwMicOff   = map[string]bool{} // 更新中的螢幕（key）：麥克風先關掉
 	fwDoneAt   time.Time           // 上次更新完成：「更新完成」只顯示一下，之後設定視窗回到每塊螢幕的版本與按鈕
 )
@@ -91,7 +92,7 @@ func startFirmwareUpdate(port string) {
 		fwMu.Unlock()
 		return
 	}
-	fwRunning, fwProgress, fwMsg, fwErr = true, 0, "準備中…", ""
+	fwRunning, fwProgress, fwMsg, fwErr, fwLast = true, 0, "準備中…", "", serialStatus{Port: port}
 	fwMu.Unlock()
 	go func() {
 		err := doFirmwareUpdate(port)
@@ -160,6 +161,9 @@ func doFirmwareUpdate(port string) error {
 	if err != nil {
 		return err
 	}
+	fwMu.Lock()
+	fwLast = target
+	fwMu.Unlock()
 	if target.Net {
 		return wifiFirmwareUpdate(target)
 	}
@@ -278,14 +282,29 @@ func wifiFirmwareUpdate(target serialStatus) error {
 	return err
 }
 
+// 「再試一次」要對哪個埠：同一塊螢幕現在的埠（重開後埠可能換了），沒連線就用原本的；空白 = 當時就是自動選、還沒選到
+func fwRetryPort(last serialStatus, scs []serialStatus) string {
+	for _, s := range scs {
+		if last.ID != "" && s.ID == last.ID && s.Verified {
+			return s.Port
+		}
+	}
+	return last.Port
+}
+
 func firmwareStatus() map[string]interface{} {
+	scs := screenList() // 要在 fwMu 之前（各有各的鎖）
 	fwMu.Lock()
 	defer fwMu.Unlock()
+	port := fwPort
+	if fwErr != "" && !fwRunning {
+		port = fwRetryPort(fwLast, scs)
+	}
 	msg := fwMsg
 	if !fwRunning && fwErr == "" && time.Since(fwDoneAt) > 15*time.Second { // 以前一直停在「更新完成」，要重開程式才看得到「重新寫入」
 		msg = ""
 	}
 	return map[string]interface{}{
-		"bundled": fwVersion(), "running": fwRunning, "port": fwPort, "progress": fwProgress, "msg": msg, "err": fwErr,
+		"bundled": fwVersion(), "running": fwRunning, "port": port, "progress": fwProgress, "msg": msg, "err": fwErr,
 	}
 }

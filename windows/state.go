@@ -42,6 +42,8 @@ type Item struct {
 	// 照樣亮燈、算統計。沒有這個的話第一次出現的完成一律當成程式剛啟動時看到的舊狀態
 	freshFin  bool
 	pairedFin int64 // app:claude：這次完成已經併到對應的 Claude Code 對話
+	// Claude Code 對話確定是在 Orca 裡跑的：不會是 Claude App 畫面上的那個，不跟 app:claude 配對
+	notInApp bool
 }
 
 type Quota struct {
@@ -223,7 +225,7 @@ func (s *State) matchClaudeApp() {
 		return
 	}
 	for k, it := range s.items {
-		if !strings.HasPrefix(k, "cc:") || it.doneUntil != forever || it.FinishedAt == 0 {
+		if !strings.HasPrefix(k, "cc:") || it.notInApp || it.doneUntil != forever || it.FinishedAt == 0 {
 			continue
 		}
 		if d := it.FinishedAt - app.FinishedAt; d <= -ccSeenWindow.Milliseconds() || d >= ccSeenWindow.Milliseconds() {
@@ -256,7 +258,7 @@ func (s *State) flushPending(nowMs int64) {
 		}
 		dup := false
 		for k, it := range s.items {
-			if d := it.FinishedAt - p.at; strings.HasPrefix(k, "cc:") && it.FinishedAt != 0 &&
+			if d := it.FinishedAt - p.at; strings.HasPrefix(k, "cc:") && !it.notInApp && it.FinishedAt != 0 &&
 				d > -ccSeenWindow.Milliseconds() && d < ccSeenWindow.Milliseconds() {
 				dup = true
 			}
@@ -404,7 +406,7 @@ func (s *State) BuildFrame() Frame {
 	// 你看著它完成時兩項都是完成，App 那項晚 1-2 秒、排在前面；不換的話 Claude Code 那項會變成多出來的小圓點
 	if main != nil && main.it.Key == "app:claude" {
 		for i := range list {
-			if strings.HasPrefix(list[i].it.Key, "cc:") && list[i].st == main.st {
+			if strings.HasPrefix(list[i].it.Key, "cc:") && !list[i].it.notInApp && list[i].st == main.st {
 				main = &list[i]
 				break
 			}
@@ -431,7 +433,7 @@ func (s *State) BuildFrame() Frame {
 		ccSt := map[string]bool{}
 		ccJustChanged := false
 		for _, r := range list {
-			if strings.HasPrefix(r.it.Key, "cc:") {
+			if strings.HasPrefix(r.it.Key, "cc:") && !r.it.notInApp {
 				ccSt[r.st] = true
 				if d := nowMs - r.it.FinishedAt; r.it.FinishedAt != 0 && d >= 0 && d < appLag.Milliseconds() {
 					ccJustChanged = true

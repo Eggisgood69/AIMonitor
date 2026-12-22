@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +40,9 @@ type ccSession struct {
 	Failed      bool   // 上一次是因為 API 錯誤結束（StopFailure）
 	ErrMsg      string // 螢幕上的短字，例如 RATE LIMIT
 	Last        time.Time
+	Home        string    // 第一次看到時的資料夾：對話中途會 cd 到別處，判斷你在 Orca 裡看的是不是它要用這個
+	Host        string    // 在哪個程式裡跑：對話紀錄的 entrypoint（orca、claude-desktop、cli …），空的 = 還不知道
+	hostAt      time.Time // 上次看 entrypoint 的時間（不存檔）
 	Transcript  string    // 對話紀錄檔（.jsonl），用來發現你按了中斷
 	checkedAt   time.Time // 上次看紀錄檔的時間（不存檔）
 }
@@ -48,9 +52,10 @@ type ClaudeCode struct {
 	sessions map[string]*ccSession
 	lastAt   time.Time
 	now      func() time.Time
-	termFg   bool      // 前景視窗是終端機 / 編輯器：當作你正在看 Claude Code
-	store    string    // 對話狀態存檔路徑（AIMonitor 重啟後讀回來；空 = 不存）
-	loadedAt time.Time // 從檔案讀回來的時間
+	termFg   bool                  // 前景視窗是終端機 / 編輯器：當作你正在看 Claude Code
+	viewing  func(cwd string) bool // 你正在 Orca 裡看這個資料夾的對話嗎（orca.go），nil = 不支援
+	store    string                // 對話狀態存檔路徑（AIMonitor 重啟後讀回來；空 = 不存）
+	loadedAt time.Time             // 從檔案讀回來的時間
 	// Claude App 紀錄檔裡還沒回答的權限詢問（applog.go；hooks 不知道的那種，例如內建瀏覽器執行 JavaScript）
 	appPerms interface {
 		Waiting(cliID string) (time.Time, bool)
@@ -110,6 +115,22 @@ func (c *ClaudeCode) SetForeground(proc string) {
 	c.mu.Unlock()
 }
 
+func (c *ClaudeCode) TerminalForeground() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.termFg
+}
+
+// 你正在看這個對話嗎（呼叫時要持有 c.mu）。在 Orca 裡跑的只看 Orca 打開的工作區：前景是別的終端機 / 編輯器時看不到它。
+// 其他的照舊看終端機在不在前景；Orca 裡的終端機分頁也能跑 Claude Code（entrypoint 是 cli），所以也問 Orca
+func (c *ClaudeCode) focusedLocked(s *ccSession) bool {
+	inOrca := s.Host != "claude-desktop" && c.viewing != nil && (c.viewing(s.Home) || c.viewing(s.Cwd))
+	if s.Host == "orca" {
+		return inOrca
+	}
+	return c.termFg || inOrca
+}
+
 func NewClaudeCode() *ClaudeCode {
 	return &ClaudeCode{sessions: map[string]*ccSession{}, now: time.Now}
 }
@@ -149,6 +170,35 @@ func ccAutoPrompt(p string) bool {
 		}
 	}
 	return false
+}
+
+// 對話在哪個程式裡跑：紀錄檔每則對話都有 entrypoint。同一個對話可以換程式接著跑（Claude App 開的、之後在 Orca 續聊），看最後一則
+const ccHostCheck = 5 * time.Second
+
+func ccTranscriptHost(path string) string {
+	if !strings.EqualFold(filepath.Ext(path), ".jsonl") {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	const tail = 64 << 10
+	if st, err := f.Stat(); err == nil && st.Size() > tail {
+		f.Seek(st.Size()-tail, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, tail))
+	lines := bytes.Split(b, []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		var l struct {
+			Entrypoint string `json:"entrypoint"`
+		}
+		if json.Unmarshal(lines[i], &l) == nil && l.Entrypoint != "" {
+			return l.Entrypoint
+		}
+	}
+	return ""
 }
 
 // 你按了中斷（Esc / 停止）時 Claude Code 不送 Stop，綠燈會一直亮：
@@ -247,6 +297,12 @@ func ccErrMsg(raw json.RawMessage) string {
 	}
 }
 
+// hook 的內容：PostToolUse 帶著整個工具結果，好幾 MB 是正常的（2026-12-21 實測 2.7 MB）。
+// 以前只讀 1 MB，後面切掉就解析失敗、整個事件不見：剛好是你按允許後的那一個時，黃燈會一直亮到下一個事件
+const ccMaxBody = 64 << 20
+
+func ccReadBody(r io.Reader) ([]byte, error) { return io.ReadAll(io.LimitReader(r, ccMaxBody)) }
+
 // 收到一個 hook 事件
 func (c *ClaudeCode) Handle(body []byte) error {
 	var e ccEvent
@@ -271,6 +327,9 @@ func (c *ClaudeCode) Handle(body []byte) error {
 	}
 	if e.Cwd != "" {
 		s.Cwd = e.Cwd
+		if s.Home == "" {
+			s.Home = e.Cwd
+		}
 	}
 	if e.TranscriptPath != "" {
 		s.Transcript = e.TranscriptPath
@@ -314,6 +373,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 					s.ReviewSince = ms
 				}
 				s.Review, s.Waiting, s.Asking = true, true, true
+				c.saveLocked() // 這裡就結束了：不存的話 AIMonitor 這時重開，黃燈會變回生成中
 				return nil
 			case "after":
 				s.AskAfter = true
@@ -376,6 +436,13 @@ func (c *ClaudeCode) Items() []Item {
 				changed = true
 			}
 		}
+		// 剛開始的那幾秒紀錄檔可能還沒寫到這一輪（換程式續聊時最後一則還是舊的），所以在跑的時候隔幾秒再看一次、結束後再看一次
+		if s.Transcript != "" && now.Sub(s.hostAt) >= ccHostCheck && (s.Gen || s.Review || s.hostAt.Before(s.Last.Add(ccHostCheck))) {
+			s.hostAt = now
+			if h := ccTranscriptHost(s.Transcript); h != "" && h != s.Host {
+				s.Host, changed = h, true
+			}
+		}
 		idle := !s.Gen && !s.Review
 		// 很久沒動靜的工作階段就移除（終端機直接關掉時不一定有 SessionEnd）
 		if (idle && now.Sub(s.Last) > 15*time.Minute) || now.Sub(s.Last) > 3*time.Hour {
@@ -389,7 +456,7 @@ func (c *ClaudeCode) Items() []Item {
 			label += " · " + filepath.Base(strings.ReplaceAll(s.Cwd, "\\", "/"))
 		}
 		it := Item{
-			Key: "cc:" + short, AI: "claude", Focused: c.termFg,
+			Key: "cc:" + short, AI: "claude", Focused: c.focusedLocked(s), notInApp: s.Host == "orca",
 			Gen: s.Gen, GenSince: s.GenSince, Review: s.Review, ReviewSince: s.ReviewSince, FinishedAt: s.FinishedAt,
 			Failed: s.Failed, Msg: s.ErrMsg, Asking: s.Review && s.Asking,
 			Buttons: []string{label},

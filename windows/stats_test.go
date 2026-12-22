@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -112,4 +113,23 @@ func TestStatsWeekIsSnapshot(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// 寫到一半的暫存檔不影響原本的統計；存完不留暫存檔
+func TestStatsAtomicSave(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "stats.json")
+	st := NewStats(p)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); st.Add("claude", time.Second) }()
+	}
+	wg.Wait()
+	if _, err := os.Stat(p + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("留下暫存檔")
+	}
+	os.WriteFile(p+".tmp", []byte("{"), 0o644)
+	if d := NewStats(p).Today(); len(d) != 1 || d[0][1].(int) != 20 {
+		t.Fatal(d)
+	}
 }

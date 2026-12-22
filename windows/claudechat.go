@@ -75,6 +75,7 @@ type ClaudeChats struct {
 	armedUntil int64
 	lastPoll   int64
 	everOK     bool
+	reported   int // 上次告訴呼叫端的狀態：0 還沒說過、1 讀得到、-1 讀不到
 	failStreak int
 	lastStatus int
 }
@@ -92,7 +93,7 @@ func (c *ClaudeChats) SetEnabled(on bool) {
 	c.enabled = on
 	if !on {
 		c.tracks, c.unsettled = map[string]*chatTrack{}, map[string]int{}
-		c.everOK, c.failStreak = false, 0
+		c.everOK, c.failStreak, c.reported = false, 0, 0
 	}
 }
 
@@ -208,11 +209,24 @@ func parseServerTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// 跟上次說的不一樣才算變了。從啟動起一次都沒讀到過的，連續失敗 chatFailLimit 次也要說一次（以前完全沒有紀錄，看不出這個功能沒在作用）
+func (c *ClaudeChats) reportLocked() (changed, healthy bool) {
+	healthy = c.healthyLocked()
+	now := c.reported
+	if healthy {
+		now = 1
+	} else if c.failStreak >= chatFailLimit {
+		now = -1
+	}
+	changed = now != c.reported
+	c.reported = now
+	return changed, healthy
+}
+
 // 伺服器的回應。ok = false：讀不到（status 是 HTTP 狀態，或負數 = 頁面端的錯誤）。回傳健康狀態有沒有變（要不要記紀錄）
 func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs []serverConv) (changed bool, healthy bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	was := c.healthyLocked()
 	now := c.now().UnixMilli()
 	sNow, okNow := parseServerTime(serverNow)
 	if ok && !c.schemaOKLocked(convs, sNow, okNow) {
@@ -221,8 +235,7 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 	c.lastStatus = status
 	if !ok {
 		c.failStreak++
-		h := c.healthyLocked()
-		return h != was, h
+		return c.reportLocked()
 	}
 	c.failStreak, c.everOK = 0, true
 	names := map[string]int{}
@@ -286,8 +299,7 @@ func (c *ClaudeChats) ApplyServer(ok bool, status int, serverNow string, convs [
 			delete(c.tracks, id)
 		}
 	}
-	h := c.healthyLocked()
-	return h != was, h
+	return c.reportLocked()
 }
 
 // 欄位不見 = claude.ai 改版了，不用這份資料（不然追蹤中的對話永遠等不到結束、燈一直亮生成中）。
@@ -434,5 +446,5 @@ func (c *ClaudeChats) Status() map[string]interface{} {
 			run++
 		}
 	}
-	return map[string]interface{}{"enabled": c.enabled, "ok": c.healthyLocked(), "everOK": c.everOK, "status": c.lastStatus, "running": run}
+	return map[string]interface{}{"enabled": c.enabled, "ok": c.healthyLocked(), "failing": c.enabled && c.failStreak >= chatFailLimit, "status": c.lastStatus, "running": run}
 }

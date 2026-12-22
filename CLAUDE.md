@@ -43,6 +43,8 @@ windows/                   Go 程式（Windows only，WebView2）
   anim.go / anim_windows.go   自訂動畫：動畫庫（%LOCALAPPDATA%\AIMonitor\anims，<id>.raw + <id>.json）、ffmpeg 轉檔、選檔視窗、傳給螢幕（serveScreen 裡的 animMaybeUpload）
   wifi.go / wifiscreen_windows.go   螢幕的 WiFi：設定指令（wscan / wifi / wforget）、沒插 USB 時用 TCP 連到螢幕（跟 USB 共用 serveScreen）
   codex.go                 Codex 對話紀錄（~/.codex/sessions 的 rollout-*.jsonl）→ cx:<id> 項目，跟 ChatGPT App 畫面項目配對去重
+  orca.go / orca_windows.go   Orca（使用者主要在這裡跑 Claude Code / Codex，但不是每個人都用）：問它你正在看哪個工作區
+  fileutil.go              `writeFileAtomic`（先寫暫存檔再改名），settings.json / stats.json 用
   reminder.go / notify_windows.go   額度重置提醒 + Windows Toast
   （設定視窗的顏色：額度長條、今日統計、7 天圖、額度曲線都用各家品牌色 `BRAND`（跟韌體 BRANDS 同色），每週 / 長週期同色調淡、到 `remindAt` 門檻變紅；額度卡片的提示框叫 `.rtip`，`.qtip` 是額度曲線的，撞名過）
   （設定視窗有淺色 / 深色兩套（1.15.0，右上角按鈕或設定分頁「外觀」，記在 localStorage `aimonTheme`，預設深色）：顏色全用 CSS 變數（`--card` `--fg` `--gpt` 等），**不要再寫死色碼**；
@@ -90,7 +92,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.3、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.4、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -400,6 +402,21 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   只在啟動後第一次整個列一次時，對還沒追蹤的舊檔讀結尾 8 KB（最後一行太長才 64 KB，`cxPeekLast`）取最後一行時間，cxStale（30 分鐘）內才收、用它當最後動靜；「丟掉」改成讀完才判斷。
   實測 43 個紀錄檔：啟動第一次掃描約 5 → 7 ms，之後每 15 秒仍約 2 ms。限制（以前就有）：重開時這一輪已經寫超過 256 KB 的話讀不到 task_started，不會亮生成中。
   紀錄檔被 Codex 開著，PowerShell 的 `[IO.File]::ReadLines` 會說被占用，Go 的 os.Open / Get-Content 可以讀
+  1.19.4：
+  (1) **定時任務**：`task_started` 的 `turn_attribution.turn_trigger` 是誰開始這一輪（`composer` = 你送的、`automation_heartbeat_scheduled` = 定時、`remote_ios` = 手機）。
+  `automation` 開頭的那一輪不亮燈、不算統計，只有等你核准時亮黃燈（使用者要的；有一個對話每 15 分鐘跑一次，佔了一天 48 次完成裡的 34 次）。看的是輪次不是對話（`cxThread.auto`）：
+  同一個對話你自己送的照常亮，還沒看的完成也不會被定時的那輪熄掉。配對照樣要做，只是不送出：直接丟掉 cx 項目的話，畫面側邊欄的「處理中」會接手亮燈。
+  (2) **匯入的舊對話**：Codex App 會把別處的對話搬進來（`turn_id` = `external-import-turn-N`），事件時間是匯入那一刻、輪次是以前的 → 整個略過。1.19.2 的 `finLive` 看事件時間，把它們當成剛完成（一次亮 5 顆）。
+  (3) `Desktop` 只認 `codex…desktop`：Orca 開的 Codex 是 `orca_desktop`，以前含 desktop 就算、被拿去跟 ChatGPT 的畫面配對。Codex CLI 現在跟 Claude Code 一樣，終端機在前景就算正在看。
+- **Claude App 的語音輸入小視窗**（2026-12-22 實測，App 19.x）：在任何程式裡用 Claude 的語音輸入時會跳出一個浮動視窗（網頁 `claude-ui-generated://page/so-hud/…`），變成 claude 行程的 MainWindowHandle，
+  收尾 1-2 秒有一顆名稱就叫「Stop」的按鈕 → 每講一次話 app:claude 就假的「生成中 → 完成」一次（四天 109 次，綠燈誤亮、統計多算三四成）。按鈕名稱跟真的一樣，加排除字沒用 →
+  monitor.ps1 `Test-ClaudeWindow`：有網頁但沒有一個是 claude.ai 的視窗不讀（一個網頁都讀不到時照舊讀）。
+  驗證方法：App 的 main.log 每次語音輸入結束有一行 `[sableOtter] stt: ws close`，拿時間對 AIMonitor 紀錄的 `app:claude=working`（1.19.3 同一秒或晚一秒就亮；1.19.4 實測 12 次都沒有）
+- Orca（1.19.4，2026-12-22 實測 Orca 1.4.318）：一個視窗裡很多工作區，Claude Code 的 hooks、Codex 的紀錄都照常收得到，缺的是「你正在看哪個」。
+  前景是 Orca 時執行它自己的指令 `orca worktree ps --json`（執行檔旁的 `resources\bin\orca.exe`；微軟 MSI 編輯器也叫 Orca.exe，沒有這個檔就不是），取 `isActive` 的工作區資料夾跟對話的資料夾比（一個包一個時算最裡面的）。
+  一次約 0.5 秒、CPU 約 0.15 秒，所以只在 Orca 在前景而且有 cc / cx 的燈亮著時才問（有完成等著看 3 秒、只有生成中 6 秒），沒裝 Orca 完全不跑。問不到 = 當作沒在看，不猜。只分得到工作區，同一個工作區的好幾個分頁分不出來。
+  輸出裡有對話內容：只取 path / isActive，錯誤訊息也不能帶出原文。不要去讀 Orca 的 sqlite 或用畫面的 CSS class 判斷（改版就壞）。
+  Claude Code 對話在哪裡跑：對話紀錄每則的 `entrypoint`（`orca`、`claude-desktop`、`cli`），同一個對話可以換程式續聊 → 看最後一則（`ccTranscriptHost`）。`orca` 的不跟 app:claude 配對（`notInApp`），前景是別的終端機時也不算在看。
 - 正看著 Claude App 裡的 Claude Code 對話時出錯：StopFailure 跟 App 停止鈕消失配對成同一個對話，
   App 那項不要亮完成蓋掉紅燈（state.go `matchClaudeApp`），紅燈亮 8 秒
 - 網頁版（claude.ai / chatgpt.com / gemini.google.com）只靠擴充功能（2026-11）：UI Automation 只讀得到每個視窗正在顯示的分頁，切到別的分頁燈號就沒了，
@@ -421,6 +438,11 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   網址去掉 `#gid=` / `range=` 才當對話（換工作表、選儲存格會改）；按鈕清單只留停止 / 允許（帳戶按鈕名稱含 email）
 - 螢幕 hello 的 `fw` / `hw` / `id` 會顯示在設定視窗（注入在 claude.ai 頁面上，`innerHTML` 拼字串）：任何會回 hello 的 USB 裝置都能送字串，
   所以 Go 端只收韌體會送的格式（devinfo.go：`x.y.z`、小寫英數、12 碼 hex），ui.js 再用 `H()` 跳脫（螢幕 key 在選擇器裡用 `CSS.escape`）。新增外來字串進 innerHTML 時一樣要過 `H()`
+- hook 的內容可以好幾 MB（PostToolUse 帶整個工具結果，實測 2.7 MB）：上限 64 MB（`ccMaxBody`）。以前 1 MB，超過就整個事件不見，剛好是按允許後那一個時黃燈一直亮
+- 題目黃燈（AskUserQuestion / ExitPlanMode）出現時就要存 cc-sessions.json：以前那條分支先 return 沒存，這時重開 AIMonitor 黃燈就不見
+- Claude 額度讀到 429 / 5xx 是伺服器暫時沒回應，不是沒登入（只有 401 / 403 才算）：以前會跳成要你重新登入
+- 韌體更新失敗後「重試」要找同一塊螢幕現在的埠（`fwRetryPort`，螢幕重開後 COM 埠可能會變），不能改燒到另一塊
+- 合併偵測結果與套用要一次鎖著做完（`applyScan`）：畫面偵測、hook、擴充功能各自掃描，沒鎖的話舊結果晚到、同一次完成算兩次
 - hook 伺服器（127.0.0.1:47322）只收不帶 Origin、Content-Type 是 JSON 的請求，網頁送不進來（`ccRequestAllowed`）
 - Claude Code 對話狀態存在 `%LOCALAPPDATA%\AIMonitor\cc-sessions.json`，重啟後讀回（等你回覆 / 允許時對話不會再送事件，不存的話黃燈會消失）；
   讀回來的「生成中」10 分鐘沒新事件就當作重啟期間已結束（`ccRestoredStale`）
@@ -440,6 +462,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   下載到 `%LOCALAPPDATA%\AIMonitor\update\<版本>\`，比對 Release 的 `AIMonitor.exe.sha256`（`<hash>  AIMonitor.exe`），通過才從那裡啟動新版 →
   走上面的取代流程（新版啟動後刪掉 update 資料夾）；一分鐘內沒被新版結束就顯示「新版沒有啟動成功」。
   設定 `noUpdateCheck`（設定分頁「檢查更新」開關）= 完全不連 GitHub。只認非草稿、非預先發行、tag 是 `v<x.y.z>`、附了這兩個檔案的 Release
+- 建立 WebView2 視窗都要用 `newWebView`（main_windows.go，建立期間暫停 GC）：go-webview2 把資料夾路徑的指標轉成 uint64 交給從記憶體載入的 DLL，GC 看不到。
+  2026-11-09 發生過一次：`%LOCALAPPDATA%\AIMonitor` 多了一個亂碼資料夾（名稱是當時正在讀的 Claude 紀錄），等於全新的瀏覽器、全部變成沒登入。原因是從那個資料夾推斷的，沒有重現
 - 公開專案：exe 一定要用 `-trimpath` 編譯（否則會內嵌 `C:/Users/<使用者>/go/...` 路徑）；紀錄 / 額度原文不要寫入 email、帳號 ID。
   韌體同理：Arduino 核心的 `__FILE__` 會留下 `C:\Users\<使用者>\AppData\...`，build.ps1 用 `-fmacro-prefix-map` 換成 `~`，
   編完檢查韌體檔裡還有路徑就 `--clean` 重編（舊的編譯快取不會因為參數改了就重編）

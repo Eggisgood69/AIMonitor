@@ -46,16 +46,21 @@ const (
 type cxThread struct {
 	ID         string
 	Cwd        string
-	Desktop    bool // ChatGPT App 裡的 Codex（originator 含 desktop）：才會跟畫面配對
+	Desktop    bool // ChatGPT App 裡的 Codex（originator 是 codex… desktop）：才會跟畫面配對
+	Orca       bool // Orca 裡的 Codex（originator 是 orca_desktop）
 	Sub        bool // 子代理、guardian 審查：不單獨亮燈（主對話本身就還在跑）
 	Gen        bool
 	GenSince   int64
 	FinishedAt int64
-	off        int64 // 讀到檔案的哪裡
-	mod        time.Time
-	size       int64     // 上次看到的檔案大小
-	grewAt     time.Time // 自己看到檔案變大的時間（不是第一次讀）
-	lastEvt    int64     // 讀到的最後一筆事件時間（ms）
+	// 這一輪（或剛結束的那輪）是定時任務自己跑的：不亮燈、不算統計，只有等你核准時亮黃燈（使用者要的）。
+	// 同一個對話裡你自己送的那幾輪照常亮，所以是看輪次、不是看對話
+	auto    bool
+	autoEnd int64 // 定時的那一輪什麼時候結束：畫面上同一輪也不要亮（不能記在 FinishedAt，會被當成新的完成）
+	off     int64 // 讀到檔案的哪裡
+	mod     time.Time
+	size    int64     // 上次看到的檔案大小
+	grewAt  time.Time // 自己看到檔案變大的時間（不是第一次讀）
+	lastEvt int64     // 讀到的最後一筆事件時間（ms）
 	// 事件時間在這之後的完成是 AIMonitor 還沒機會看到的（上次列資料夾之後才寫的）；啟動時看到的 = 啟動那一刻，之前的都是舊完成
 	liveFrom int64
 	finLive  bool             // FinishedAt 是 liveFrom 之後的完成：第一次送出就已經完成時，State 照樣亮燈、算統計
@@ -75,8 +80,10 @@ type Codex struct {
 	// 只靠標題的話配對就斷了、亮兩個燈（2026-11 實測）
 	genPairs map[string]string
 	listAt   time.Time
-	oldAt    time.Time        // 上次整個 sessions 列一次（找續聊的舊對話）
-	sizes    map[string]int64 // 整個列一次時每個紀錄檔的大小：變大了就是有人在寫（修改時間不可靠，見 active）
+	oldAt    time.Time             // 上次整個 sessions 列一次（找續聊的舊對話）
+	termFg   func() bool           // 前景是終端機 / 編輯器（claudecode.go），nil = 不知道
+	viewing  func(cwd string) bool // 你正在 Orca 裡看這個資料夾的對話嗎（orca.go），nil = 不支援
+	sizes    map[string]int64      // 整個列一次時每個紀錄檔的大小：變大了就是有人在寫（修改時間不可靠，見 active）
 }
 
 func NewCodex(dir string) *Codex {
@@ -312,8 +319,11 @@ func (c *Codex) metaLocked(t *cxThread, first []byte, r *bufio.Reader) bool {
 		return true
 	}
 	t.ID, t.Cwd = m.Payload.ID, m.Payload.Cwd
-	// 舊對話是「Codex Desktop」，2026-11 新開的對話是「codex_work_desktop」
-	t.Desktop = strings.Contains(strings.ToLower(m.Payload.Originator), "desktop")
+	// 舊對話是「Codex Desktop」，2026-11 新開的對話是「codex_work_desktop」。Orca 開的是「orca_desktop」（2026-12-22 實測）：
+	// 只看有沒有 desktop 的話會被當成 ChatGPT App 的對話，拿去跟 ChatGPT 的畫面配對
+	org := strings.ToLower(m.Payload.Originator)
+	t.Desktop = strings.HasPrefix(org, "codex") && strings.Contains(org, "desktop")
+	t.Orca = strings.HasPrefix(org, "orca")
 	t.Sub = bytes.Contains(m.Payload.Source, []byte(`"subagent"`))
 	return true
 }
@@ -336,6 +346,10 @@ func (c *Codex) lineLocked(t *cxThread, line []byte) {
 			Input     string `json:"input"`     // custom_tool_call
 			Arguments string `json:"arguments"` // function_call
 			Reviewer  string `json:"approvals_reviewer"`
+			TurnID    string `json:"turn_id"`
+			Attr      struct {
+				Trigger string `json:"turn_trigger"` // 這一輪是誰開始的：composer = 你送的、automation_… = 定時任務
+			} `json:"turn_attribution"`
 		} `json:"payload"`
 	}
 	if json.Unmarshal(line, &e) != nil {
@@ -346,6 +360,11 @@ func (c *Codex) lineLocked(t *cxThread, line []byte) {
 		return
 	}
 	ms := ts.UnixMilli()
+	// 匯入的舊對話（Codex App 把別的地方的對話搬進來，2026-12-21 實測一次 5 個）：事件時間是匯入的那一刻、裡面的輪次是以前的，
+	// 不是現在完成的。以前每個都亮一顆綠燈、算一次完成
+	if strings.HasPrefix(e.Payload.TurnID, "external-import-turn") {
+		return
+	}
 	if ms > t.lastEvt {
 		t.lastEvt = ms
 	}
@@ -376,12 +395,15 @@ func (c *Codex) lineLocked(t *cxThread, line []byte) {
 	}
 	switch p.Type {
 	case "task_started":
-		if !t.Gen {
+		auto := strings.HasPrefix(p.Attr.Trigger, "automation")
+		if !t.Gen || t.auto != auto {
 			t.Gen, t.GenSince = true, ms
 		}
-		t.asks = nil
+		t.auto, t.asks = auto, nil
 	case "task_complete":
-		if t.Gen || t.FinishedAt == 0 {
+		if t.auto {
+			t.autoEnd = ms
+		} else if t.Gen || t.FinishedAt == 0 {
 			// 沒看到開始（只讀到最後一段）時也記下完成時間：舊的完成不會亮燈（finLive 是 false）
 			t.FinishedAt, t.finLive = ms, ms >= t.liveFrom
 		}
@@ -414,23 +436,23 @@ func cxShort(id string) string {
 	return id
 }
 
-// ChatGPT App 畫面上的同一輪（時間跟紀錄差不到 cxPairWindow）：
-// done = 畫面已經看到它完成；genTitle = 畫面還停在它的生成中（那個畫面項目的標題）
-func cxUITurn(list []Item, t *cxThread) (done bool, genTitle string) {
+// ChatGPT App 畫面上的同一輪（開始 / 結束時間跟紀錄差不到 cxPairWindow）：
+// done = 畫面已經看到它完成；不是的話 title 不是空的 = 畫面還停在它的生成中。title = 那個畫面項目的標題（可能讀不到）
+func cxUITurn(list []Item, genSince, finishedAt int64) (done bool, title string) {
 	w := cxPairWindow.Milliseconds()
 	near := func(a, b int64) bool { return a != 0 && b != 0 && a-b > -w && a-b < w }
 	for _, it := range list {
 		if !strings.HasPrefix(it.Key, "app:chatgpt") {
 			continue
 		}
-		if !it.Gen && near(it.FinishedAt, t.FinishedAt) {
-			return true, ""
+		if !it.Gen && near(it.FinishedAt, finishedAt) {
+			return true, chatgptUITitle(it)
 		}
-		if it.Gen && near(it.GenSince, t.GenSince) {
-			genTitle = chatgptUITitle(it)
+		if it.Gen && near(it.GenSince, genSince) {
+			title = chatgptUITitle(it)
 		}
 	}
-	return false, genTitle
+	return false, title
 }
 
 // ChatGPT App 畫面項目代表的對話標題
@@ -463,8 +485,14 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 		}
 		byID[t.ID] = t
 		rv, rvSince := t.logReview(nowMs)
+		if t.auto && t.Desktop && !t.Gen {
+			// 定時的那一輪第一次讀到就已經跑完：畫面上那一項（處理中、剛完成）也是它，配對起來才不會由畫面亮燈
+			if _, title := cxUITurn(list, t.GenSince, t.autoEnd); title != "" && c.pairs[title] == "" {
+				c.pairs[title] = t.ID
+			}
+		}
 		if t.finLive && t.Desktop {
-			done, genTitle := cxUITurn(list, t)
+			done, genTitle := cxUITurn(list, t.GenSince, t.FinishedAt)
 			if done {
 				t.finLive = false // ChatGPT App 畫面已經亮過、算過這一輪（兩邊沒同時在生成，配對不起來）
 			} else if genTitle != "" && c.pairs[genTitle] == "" {
@@ -472,7 +500,12 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 				c.pairs[genTitle] = t.ID
 			}
 		}
-		cx[t.ID] = &Item{Key: "cx:" + cxShort(t.ID), AI: "chatgpt", Gen: t.Gen, GenSince: t.GenSince, FinishedAt: t.FinishedAt,
+		// ChatGPT App 的對話要跟畫面配對才知道你是不是正在看；Orca 裡的問 Orca，其他的（Codex CLI、編輯器）跟 Claude Code 一樣看終端機
+		focused := false
+		if !t.Desktop {
+			focused = c.viewing != nil && c.viewing(t.Cwd) || !t.Orca && c.termFg != nil && c.termFg()
+		}
+		cx[t.ID] = &Item{Key: "cx:" + cxShort(t.ID), AI: "chatgpt", Focused: focused, Gen: t.Gen, GenSince: t.GenSince, FinishedAt: t.FinishedAt,
 			Review: rv, ReviewSince: rvSince, Buttons: []string{label}, freshFin: t.finLive && t.FinishedAt != 0}
 		order = append(order, t.ID)
 	}
@@ -553,7 +586,16 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 	}
 	sort.Strings(order)
 	for _, id := range order {
-		out = append(out, *cx[id])
+		x := cx[id]
+		if byID[id].auto {
+			// 定時的那一輪：配對（上面）用的是真正的狀態，送出去的不算生成中，只留「等你核准」。
+			// 之前你自己送的那輪還沒看的完成照樣亮著；從來沒有的話整項不送
+			x.Gen = false
+			if x.FinishedAt == 0 && !x.Review {
+				continue
+			}
+		}
+		out = append(out, *x)
 	}
 	return out
 }

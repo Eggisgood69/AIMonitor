@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -328,5 +330,21 @@ func TestChatUnsettledCleanup(t *testing.T) {
 	h.chats.SetEnabled(false)
 	if unsettled() {
 		t.Fatal("關掉同步要清空")
+	}
+}
+
+// 從啟動起一次都讀不到：連續失敗 3 次要說一次（以前紀錄裡完全看不到），之後不重複；恢復時再說
+func TestClaudeChatsReportsNeverWorking(t *testing.T) {
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	c := NewClaudeChats(func() time.Time { return now })
+	var got []string
+	for i := 0; i < 8; i++ {
+		ok := i >= 6
+		if changed, healthy := c.ApplyServer(ok, 200, now.Format(time.RFC1123), nil); changed {
+			got = append(got, fmt.Sprint(i, healthy))
+		}
+	}
+	if strings.Join(got, ",") != "2 false,6 true" {
+		t.Fatal(got)
 	}
 }

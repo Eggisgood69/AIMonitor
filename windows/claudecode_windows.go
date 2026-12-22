@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -21,7 +20,12 @@ var (
 	ccServerErr  string
 )
 
-func init() { claudeCode.appPerms = appPerms }
+func init() {
+	claudeCode.appPerms = appPerms
+	claudeCode.viewing = orcaView.Viewing
+	codex.viewing = orcaView.Viewing
+	codex.termFg = claudeCode.TerminalForeground
+}
 
 func ccSettingsPath() string {
 	home, _ := os.UserHomeDir()
@@ -55,7 +59,10 @@ func startClaudeCodeServer() {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		body, err := ccReadBody(r.Body)
+		if err != nil {
+			logf("claude code hook: read body: %v", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte("{}")) // 先回應，Claude Code 不用等
 		if err := claudeCode.Handle(body); err != nil {
@@ -104,9 +111,19 @@ func mergedScan(fromMonitor []Item) []Item {
 	return claudeChats.Merge(codex.Merge(base))
 }
 
+// 合併 + 套用要一次做完：畫面偵測（每秒）、hook 事件、擴充功能都會各自掃描，
+// 以前沒有鎖在一起，先合併好的舊結果可能晚套用（完成 → 生成中 → 完成），同一次完成算兩次
+var scanMu sync.Mutex
+
+func applyScan(fromMonitor []Item) (finished []string) {
+	scanMu.Lock()
+	defer scanMu.Unlock()
+	return state.ApplyScan(mergedScan(fromMonitor))
+}
+
 // hook 事件進來時立刻更新螢幕（不用等下一次掃描）
 func rescan() {
-	afterScan(state.ApplyScan(mergedScan(nil)), true)
+	afterScan(applyScan(nil), true)
 }
 
 // 每次套用偵測結果之後（畫面偵測每秒一次、Claude Code 事件一進來）：

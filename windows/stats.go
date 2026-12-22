@@ -46,6 +46,7 @@ func (st *Stats) Add(ai string, dur time.Duration) {
 		return
 	}
 	st.mu.Lock()
+	defer st.mu.Unlock()
 	k := dayKey(st.now())
 	d := st.Days[k]
 	if d == nil {
@@ -64,10 +65,8 @@ func (st *Stats) Add(ai string, dur time.Duration) {
 		delete(st.Days, keys[0])
 		keys = keys[1:]
 	}
-	b, _ := json.Marshal(st)
-	st.mu.Unlock()
-	if st.path != "" {
-		os.WriteFile(st.path, b, 0o644)
+	if b, err := json.Marshal(st); err == nil && st.path != "" {
+		writeFileAtomic(st.path, b) // 鎖著寫：以前解鎖後才寫，兩個 AI 同時完成時舊的可能蓋掉新的
 	}
 }
 

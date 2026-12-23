@@ -93,7 +93,7 @@
 ## 開發
 
 - 建置：`./build.ps1`（需要 Go 1.22+ 與 arduino-cli，詳見 [CLAUDE.md](CLAUDE.md)）。
-- 韌體原始碼在 `firmware/aimon/`，電腦端在 `windows/`，序列埠協定與實作細節寫在 [CLAUDE.md](CLAUDE.md)。
+- 韌體原始碼在 `firmware/aimon/`，電腦端在 `windows/`，序列埠協定寫在 [CLAUDE.md](CLAUDE.md)，實作細節與踩過的坑在 [docs/notes/](docs/notes/)。
 
 ## 授權
 

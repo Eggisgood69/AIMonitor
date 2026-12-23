@@ -371,16 +371,17 @@ func (s *State) BuildFrame() Frame {
 	// 其他 AI 的完成 / 生成中放在小圓點。需審核、錯誤例外：工作停了，不管看哪裡都顯示
 	// 換成你看的那家 AI 裡最需要注意的一項（list 已排好），不一定是畫面上那一項：
 	// 你在 Claude App 看著待機的對話、另一個 Claude Code 對話在跑時，要顯示在跑的那個（以前換成待機的那項，呼吸燈不亮）
-	if main != nil && main.rank < 50 && !main.it.Focused {
-		viewed := ""
-		for i := range list {
-			if list[i].it.Focused && list[i].it.AI != main.it.AI {
-				viewed = list[i].it.AI
-				break
-			}
+	// 可能同時看著兩家（Orca 的工作區裡有 Claude Code 也有 Codex）：主燈已經是其中一家就不換。
+	// 以前看到另一家就換過去，背景有 Claude 在跑時主燈變成待命（1.19.5 修）
+	viewed := map[string]bool{}
+	for i := range list {
+		if list[i].it.Focused {
+			viewed[list[i].it.AI] = true
 		}
+	}
+	if main != nil && main.rank < 50 && len(viewed) > 0 && !viewed[main.it.AI] {
 		for i := range list {
-			if viewed != "" && list[i].it.AI == viewed {
+			if viewed[list[i].it.AI] {
 				main = &list[i]
 				break
 			}
@@ -388,10 +389,15 @@ func (s *State) BuildFrame() Frame {
 	}
 	// 大家都待命、你也沒在看任何 AI（切到別的程式 / 別的網站）：主畫面留在你最後看的那家。
 	// 以前照排序最後一個條件（名稱）選，app:chatgpt 排在 app:claude 前面，點到別的視窗就跳成 GPT
-	for i := range list {
-		if list[i].it.Focused {
-			s.lastView = list[i].it.AI
-			break
+	// 同時看著兩家時記螢幕顯示的那家
+	if main != nil && viewed[main.it.AI] {
+		s.lastView = main.it.AI
+	} else {
+		for i := range list {
+			if list[i].it.Focused {
+				s.lastView = list[i].it.AI
+				break
+			}
 		}
 	}
 	if main != nil && main.rank == 0 && !main.it.Focused && s.lastView != "" && main.it.AI != s.lastView {

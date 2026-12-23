@@ -75,242 +75,199 @@
   const logo = (ai) => { const id = "gmg" + ++logoN; return (LOGOS[ai] || "").replace(/gmg/g, id); };
   const ST = { idle: "待命", done: "完成", working: "生成中", review: "需審核", error: "錯誤" };
   const COL = { idle: "var(--mut)", done: "var(--grn)", working: "var(--grn)", review: "var(--yel)", error: "var(--red)" };
-  const SRC = { app: "桌面 App", web: "瀏覽器", ext: "網頁", cc: "Agent" };   // Claude Code 分不出是 App 的 Code 分頁還是終端機
+  const SRC = { app: "桌面 App", web: "瀏覽器", ext: "網頁", cc: "Agent", cx: "Codex" };   // Claude Code 分不出是 App 的 Code 分頁還是終端機
 
   function build() {
     document.documentElement.innerHTML = `
 <head><meta charset="utf-8"><title>AI 狀態指示燈</title>
 <style>
-  /* 淺色 / 深色兩套顏色（右上角或設定分頁切換，記在 localStorage）。版面參考使用者給的淺色元件圖：
-     白色圓角卡片外面再一圈淡灰（box-shadow 外框）、膠囊形分頁、綠色漸層開關、黑色主要按鈕 */
-  :root, html[data-theme=dark] { color-scheme: dark;
-    --bg:#000; --tile:#121214; --card:#1c1c1e; --card2:#2c2c2e; --fg:#f5f5f7; --fg2:#c7c7cc; --mut:#8e8e93; --mut2:#6e6e73;
-    --line:rgba(255,255,255,.08); --track:#2c2c2e; --track2:#242426; --gpt:#e5e5ea; --blue:#0a84ff; --yel:#ffd60a; --red:#ff453a; --grn:#30d158;
-    --pop:#2c2c2e; --shadow:0 0 0 0 transparent; --segon:#3a3a3c; --btn:#2c2c2e; --kbtn:#f5f5f7; --kbtnfg:#000; --grid:#2c2c2e; --grid2:#1c1c1e;
-    --upd:#0a2a4a; --upderr:#3a1715; --hero:#1c1c1e; }
-  html[data-theme=light] { color-scheme: light;
-    --bg:#f4f4f2; --tile:#e9e9e6; --card:#fff; --card2:#f1f1ef; --fg:#1d1d1f; --fg2:#3a3a3c; --mut:#86868b; --mut2:#98989d;
-    --line:#ececea; --track:#e6e6e3; --track2:#ededea; --gpt:#1d1d1f; --blue:#007aff; --yel:#b88a00; --red:#e5342b; --grn:#24a148;
-    --pop:#fff; --shadow:0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.05); --segon:#fff; --btn:#fff; --kbtn:#111; --kbtnfg:#fff; --grid:#e8e8e5; --grid2:#f0f0ee;
-    --upd:#e3eeff; --upderr:#fde8e6; --hero:#111; }
+  /* 極簡、平面：沒有卡片外框、陰影、漸層、膠囊按鈕，也不用「·」「●」當裝飾；分區只靠細線與留白（1.19.5）。
+     淺色 / 深色兩套顏色都是變數（右上角或設定分頁切換，記在 localStorage），不要寫死色碼 */
+  :root, html[data-theme=dark] {
+    color-scheme:dark; --bg:#121212; --fg:#f4f4f4; --mut:#999; --line:#262626; --line2:#3c3c3c; --track:#2c2c2c; --gpt:#e5e5ea;
+    --link:#f4f4f4; --blue:#f4f4f4; --yel:#ffd60a; --red:#ff6961; --grn:#30d158; --pop:#1e1e1e; --btn:#1c1c1c; --hov:#282828; --sel:#2e2e2e;
+    --act:#f4f4f4; --actfg:#121212; --focus:#f4f4f4; --grid:#2c2c2c; --grid2:#1c1c1c; --card:#121212; --rc:6px; --rb:0px; --ra:10px; --rw:0px; }
+  html[data-theme=light] {
+    color-scheme:light; --bg:#fff; --fg:#161616; --mut:#666; --line:#e9e9e9; --line2:#cdcdcd; --track:#e6e6e6; --gpt:#161616; --link:#161616;
+    --blue:#161616; --yel:#8a6100; --red:#c8261c; --grn:#1a7f37; --pop:#fff; --btn:#fff; --hov:#f3f3f3; --sel:#ebebeb; --act:#161616;
+    --actfg:#fff; --focus:#161616; --grid:#e6e6e6; --grid2:#f3f3f3; --card:#fff; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, "Segoe UI Variable", "Segoe UI", "Microsoft JhengHei UI", sans-serif; -webkit-user-select: none; user-select: none; }
-  main { padding: 22px 20px 28px; max-width: 520px; margin: 0 auto; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
-  .logo { width: 40px; height: 40px; border-radius: 50%; border: 3px solid #30d158; display: grid; place-items: center; flex: none; }
-  .logo::after { content: ""; width: 14px; height: 14px; border-radius: 50%; border: 3px solid #f0855a; }
-  h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
-  .ver { color: var(--mut); font-size: 12px; }
-  .copy { margin-top: 10px; }
-  .themebtn { margin-left: auto; width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--card); color: var(--fg); box-shadow: var(--shadow); flex: none; }
-  .themebtn svg { width: 18px; height: 18px; }
-  .card { background: var(--card); border-radius: 18px; padding: 2px 16px; margin: 7px 0 21px; box-shadow: 0 0 0 7px var(--tile), var(--shadow); }
+  html { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", sans-serif; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0; }
   .row { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); }
   .row:last-child { border-bottom: 0; }
-  .k { color: var(--mut); width: 92px; flex: none; }
-  .k.ai { display: flex; align-items: center; gap: 8px; color: var(--fg); font-weight: 600; }
-  .k.ai svg { width: 18px; height: 18px; flex: none; }
+  .k { color: var(--mut); width: 84px; flex: none; }
+  .k.ai { display: flex; align-items: center; gap: 8px; color: var(--fg); }
+  .k.ai svg { width: 16px; height: 16px; flex: none; }
   .v { flex: 1; min-width: 0; }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--mut2); }
-  .hint { color: var(--mut); font-size: 12.5px; margin-top: 2px; }
-  .bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; margin-top: 6px; }
-  .bar i { display: block; height: 100%; background: #f0855a; border-radius: 3px; }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 9px 16px; cursor: pointer; background: var(--btn); color: var(--fg); box-shadow: var(--shadow), inset 0 0 0 1px var(--line); }
-  button.primary { background: var(--kbtn); color: var(--kbtnfg); box-shadow: none; }
-  button:hover { filter: brightness(1.08); }
-  html[data-theme=light] button:hover { filter: brightness(.97); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 1px; background: var(--mut); flex: none; }
+  /* 燈用鮮豔的顏色；淺色主題的 --grn / --yel / --red 是給文字用的深色（黃色當燈會變咖啡色） */
+  html[data-theme=light] .dot { --grn: #2bb24c; --yel: #f0b400; --red: #e5392b; }
+  .hint { color: var(--mut); font-size: 12.5px; }
+  .note { color: var(--mut); font-size: 12.5px; }
+  .muted { color: var(--mut); } .ok { color: var(--grn); } .bad { color: var(--red); }
+  .lk { color: var(--link); text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 3px; }
+  .lk:hover { text-decoration-color: currentColor; } .lk.end { float: right; }
+  .bar { height: 4px; border-radius: var(--rb); background: var(--track); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: var(--rb); }
+  button { font: inherit; border: 1px solid var(--line2); border-radius: var(--rc); padding: 6px 14px; cursor: pointer; background: var(--btn); color: var(--fg); }
+  button:hover { background: var(--hov); }
+  button.primary { background: var(--act); color: var(--actfg); border-color: var(--act); }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
-  section > .btns button { flex: 1; padding: 12px; }
-  .items .it { padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .items .it { display: flex; align-items: center; gap: 0; padding: 9px 0; border-bottom: 1px solid var(--line); }
   .items .it:last-child { border-bottom: 0; }
-  .muted { color: var(--mut2); }
-  details { margin-top: 6px; color: var(--mut); font-size: 12px; }
-  details code { color: var(--fg2); word-break: break-all; }
-  .sw { display: flex; align-items: center; justify-content: space-between; }
-  .sw > div:first-child { flex: 1; min-width: 0; }
-  .toggle { width: 46px; height: 28px; border-radius: 14px; background: var(--track); position: relative; cursor: pointer; flex: none; transition: background .15s; }
-  .toggle.on { background: linear-gradient(90deg, #3aa757, #8fd16a); }
-  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: left .15s; }
-  .toggle.on::after { left: 21px; }
-  select { font: inherit; font-weight: 500; color: var(--fg); background: var(--card2); border: 0; border-radius: 999px; padding: 6px 30px 6px 14px; cursor: pointer;
-           -webkit-appearance: none; appearance: none;
-           background-image: linear-gradient(45deg, transparent 50%, var(--mut) 50%), linear-gradient(135deg, var(--mut) 50%, transparent 50%);
-           background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%; background-size: 5px 5px; background-repeat: no-repeat; }
-  select option { background: var(--card); color: var(--fg); }
-  input[type=range] { width: 170px; accent-color: #3aa757; }
-  .srow { display: flex; align-items: center; gap: 10px; padding: 9px 0; }
-  .srow .nm { width: 20px; height: 20px; flex: none; display: grid; place-items: center; }
-  .srow .nm svg { width: 20px; height: 20px; }
-  .srow .bar { flex: 1; margin-top: 0; }
-  .srow.src .nm { width: 92px; height: auto; display: block; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .srow.src .val { width: 44px; }
-  .srow .val { width: 112px; flex: none; text-align: right; color: var(--fg2); font-size: 13px; }
-  /* 最近 7 天：圖拉高、長條細一點、上面寫總時間；滑鼠指著的那天放大、其他天變暗、跳出三家各多久（使用者覺得原本太擠） */
-  .whead { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
-  .leg { display: flex; gap: 10px; font-size: 11.5px; color: var(--mut); }
-  .leg i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
-  .week { position: relative; display: flex; align-items: flex-end; gap: 14px; height: 150px; padding: 10px 6px 0; margin-top: 6px; }
-  .week .base { position: absolute; left: 0; right: 0; bottom: 22px; border-top: 1px solid var(--line); pointer-events: none; }
-  .week .col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 5px; transition: opacity .15s; cursor: default; }
-  .week .stack { width: 18px; display: flex; flex-direction: column-reverse; border-radius: 5px 5px 2px 2px; overflow: hidden; transition: width .15s, box-shadow .15s; }
-  .week .val { font-size: 10.5px; color: var(--mut); white-space: nowrap; }
-  .week .lbl { font-size: 11px; color: var(--mut); height: 16px; }
-  .week .col.today .lbl, .week .col.today .val { color: var(--fg); }
-  .week .col.today .lbl { font-weight: 600; }
-  .week:hover .col { opacity: .35; }
-  .week .col:hover { opacity: 1; }
-  .week .col:hover .stack { width: 28px; box-shadow: 0 0 0 2px var(--line); }
-  .week .col:hover .val { color: var(--fg); font-weight: 600; font-size: 12px; }
-  .wtip { position: absolute; top: 4px; z-index: 3; display: none; background: var(--pop); border: 0.5px solid var(--line); border-radius: 12px;
-          padding: 8px 12px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.18); white-space: nowrap; pointer-events: none; }
-  .wtip .d { color: var(--mut); margin-bottom: 4px; }
-  .wtip .r { display: flex; justify-content: space-between; gap: 18px; }
-  .wtip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
-  /* 額度卡片：週額度也一條細長條（淡一點）＋重置倒數；滑鼠指著顯示精確的重置日期時間 */
-  .bar.wk { height: 3px; margin-top: 4px; background: var(--track2); }
-  .bar.wk i { opacity: .55; }
-  .wline { margin-top: 8px; font-size: 12.5px; color: var(--fg2); }
-  .wline b { color: var(--fg); font-weight: 600; }
-  .qbox { position: relative; }
-  .rtip { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 3; display: none; background: var(--pop); border: 0.5px solid var(--line);
-          border-radius: 12px; padding: 8px 12px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.18); white-space: nowrap; pointer-events: none; }
-  .qbox:hover .rtip { display: block; }
-  .rtip .tk { color: var(--mut); display: inline-block; min-width: 44px; margin-right: 6px; }
-  .ok { color: var(--grn); } .bad { color: var(--red); }
-  footer { color: var(--mut2); font-size: 12px; text-align: center; margin-top: 8px; }
-  .ask { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.45); }
-  .ask .box { width: 100%; max-width: 360px; padding: 20px 18px 14px; border-radius: 20px; background: var(--card); box-shadow: 0 12px 40px rgba(0,0,0,.3); }
-  .ask .msg { margin-bottom: 14px; line-height: 1.6; }
-  .ask .btns { justify-content: flex-end; }
-  .upd { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 14px; border-radius: 16px; background: var(--upd); }
-  .upd.err { background: var(--upderr); }
-  .upd .v { color: var(--fg); }
-  .upd button { padding: 7px 14px; flex: none; }
-  .upd .bar { background: rgba(127,127,127,.2); }
-  .tabs { display: flex; gap: 2px; padding: 4px; margin-bottom: 18px; border-radius: 999px; background: var(--tile); }
-  .tabs button { flex: 1; padding: 7px 0; border-radius: 999px; background: transparent; color: var(--mut); font-weight: 500; box-shadow: none; }
-  .tabs button.on { background: var(--segon); color: var(--fg); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-  [data-pane] { display: none; }
-  details.list { margin: 0; color: inherit; font-size: inherit; }
-  details.list summary { padding: 11px 0; cursor: pointer; color: var(--fg2); }
-  details.list[open] summary { border-bottom: 1px solid var(--line); }
-  [data-pane].on { display: block; }
-  input.txt { font: inherit; width: 100%; color: var(--fg); background: var(--card2); border: 0; border-radius: 12px; padding: 10px 14px; margin-top: 8px; -webkit-user-select: text; user-select: text; }
-  input.txt:focus { outline: 2px solid var(--blue); }
-  .wap { cursor: pointer; }
-  .wap:hover { background: var(--card2); }
-  .wap .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wap .sig { flex: none; color: var(--mut); font-size: 12.5px; }
-  .qbar { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0 8px; }
-  .seg { display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--card2); }
-  .seg button { padding: 4px 12px; border-radius: 999px; background: transparent; color: var(--mut); font-weight: 600; font-size: 12.5px; display: flex; align-items: center; box-shadow: none; }
-  .seg button.on { background: var(--segon); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-  .seg button svg { width: 16px; height: 16px; }
-  .qleg { display: flex; gap: 14px; font-size: 12px; color: var(--mut); padding-bottom: 4px; }
-  .qleg i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; vertical-align: 3px; margin-right: 5px; }
-  #qplot { position: relative; padding-bottom: 10px; }
-  #qplot svg { display: block; width: 100%; }
-  #qplot text { font: 11px -apple-system, "Segoe UI", sans-serif; fill: var(--mut); }
-  .qtip { position: absolute; top: 0; pointer-events: none; background: var(--pop); border: 0.5px solid var(--line); border-radius: 10px; padding: 6px 9px; font-size: 12px; line-height: 1.5; white-space: nowrap; box-shadow: 0 4px 12px rgba(0,0,0,.18); }
-  /* 狀態分頁最上面：螢幕正在顯示的 AI（黑色卡片，跟螢幕一樣的額度圓環）。兩種主題都是深色底，顏色固定 */
-  .hero { --gpt:#e5e5ea; --grn:#30d158; --yel:#ffd60a; --red:#ff453a; --mut:#8e8e93; --mut2:#8e8e93;
-          display: flex; align-items: center; gap: 18px; background: var(--hero); color: #fff; border-radius: 22px; padding: 16px 18px; margin: 0 0 18px; }
-  html[data-theme=dark] .hero, :root:not([data-theme]) .hero { margin: 7px 0 21px; box-shadow: 0 0 0 7px var(--tile); }
-  .hero .ring { position: relative; width: 92px; height: 92px; flex: none; }
-  .hero .ring svg { position: absolute; inset: 0; }
-  .hero .num { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 22px; font-weight: 650; line-height: 1.1; }
-  .hero .num small { font-size: 10.5px; font-weight: 500; color: #9a9a9f; margin-top: 3px; }
-  .hero .nm { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 650; }
-  .hero .nm svg { width: 22px; height: 22px; }
-  .hero .pill { display: inline-flex; align-items: center; border-radius: 999px; padding: 2px 10px; margin: 8px 0 4px; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.1); }
-  .hero .pill .dot { width: 7px; height: 7px; margin-right: 6px; vertical-align: 0; }
-  .hero .sub { font-size: 12.5px; color: #9a9a9f; }
+  .items .it.muted, .items .it.hint { display: block; }
+  .items .it .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .items .it .stt { width: 58px; text-align: right; }
+  details { color: var(--mut); font-size: 12.5px; } details code { color: var(--fg); word-break: break-all; }
+  summary { cursor: pointer; }
+  details.list { color: inherit; font-size: inherit; }
+  details.list summary { display: flex; justify-content: space-between; padding: 11px 0; list-style: none; }
+  details.list summary::after { content: ""; width: 6px; height: 6px; border: solid var(--mut); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: 6px 3px 0 10px; }
+  details.list summary .muted { margin-left: auto; }
+  details.list[open] summary::after { transform: rotate(225deg); margin-top: 10px; }
+  .sw { justify-content: space-between; } .sw > div:first-child { flex: 1; min-width: 0; }
+  .toggle { width: 38px; height: 20px; border-radius: 10px; border: 1px solid var(--mut); position: relative; cursor: pointer; flex: none; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--mut);  }
+  .toggle.on { background: var(--act); border-color: var(--act); } .toggle.on::after { left: 21px; background: var(--actfg); }
+  select { font: inherit; color: var(--fg); background: var(--btn); border: 1px solid var(--line2); border-radius: var(--rc); padding: 5px 10px; cursor:pointer; }
+  select option { background: var(--pop); color: var(--fg); }
+  input[type=range] { width: 150px; height: 16px; -webkit-appearance: none; appearance: none; background: transparent; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--mut); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--act); }
+  .srow { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
+  .srow .nm { width: 18px; flex: none; display: grid; } .srow .nm svg { width: 18px; height: 18px; }
+  .srow .bar { flex: 1; } .srow.sum .bar { visibility: hidden; } .srow.sum { color: var(--mut); }
+  .srow .val { flex: none; display: flex; justify-content: flex-end; font-size: 13px; }
+  .srow .val span { width: 46px; text-align: right; } .srow .val span + span { width: 92px; }
+  .srow.src .nm { width: 84px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .srow.src .val { width: 40px; }
+  .whead { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; }
+  .leg { display: flex; gap: 12px; font-size: 12px; color: var(--mut); } .leg i { display: inline-block; width: 8px; height: 8px; margin-right: 5px; }
+  .week { position: relative; display: flex; align-items: flex-end; gap: 10px; height: 150px; padding-top: 10px; }
+  .week .base { position: absolute; left: 0; right: 0; bottom: 23px; border-top: 1px solid var(--line2); pointer-events: none; }
+  .week .col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 5px; }
+  .week .stack { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; border-radius: var(--rw); overflow: hidden; }
+  .week .val { font-size: 11.5px; color: var(--mut); white-space: nowrap; visibility: hidden; } .week .lbl { font-size: 12px; color: var(--mut); height: 18px; }
+  .week .col.today .lbl, .week .col.today .val, .week .col:hover .val { color: var(--fg); visibility: visible; }
+
+  .wtip, .rtip, .qtip { position: absolute; z-index: 3; background: var(--pop); border: 1px solid var(--line2); border-radius: var(--rc); padding: 7px 10px; font-size: 12.5px; white-space: nowrap; pointer-events: none; }
+  .wtip { top: 0; display: none; } .wtip .d { color: var(--mut); } .wtip .r { display: flex; justify-content: space-between; gap: 18px; } .wtip i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; }
+  .rtip { right: 0; bottom: calc(100% + 4px); display: none; } .qbox { position: relative; } .qbox:hover .rtip { display: block; } .rtip .tk { color: var(--mut); display: inline-block; min-width: 48px; }
+  .qtip { top: 0; }
+  .ask { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 20px; background: var(--veil); }
+  .ask .box { width: 100%; max-width: 340px; padding: 20px; border-radius: var(--ra); background: var(--pop); border: 1px solid var(--line2); } .ask .msg { margin-bottom: 16px; } .ask .btns { justify-content: flex-end; }
+  .upd { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line2); margin-bottom: 12px; }
+  [data-pane] { display: none; } [data-pane].on { display: block; }
+  input.txt { font: inherit; width: 100%; color: var(--fg); background: var(--btn); border: 1px solid var(--line2); border-radius: var(--rc); padding: 8px 10px; margin-top: 8px; -webkit-user-select: text; user-select: text; }
+  .wap { cursor: pointer; } .wap .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .wap .sig { color: var(--mut); font-size: 12.5px; }
+  .qbar { display: flex; justify-content: space-between; padding: 8px 0; }
+  .seg { display: flex; border: 1px solid var(--line2); border-radius: var(--rc); overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 4px 12px; background: transparent; color: var(--mut); display: flex; align-items: center; } .seg button + button { border-left: 1px solid var(--line2); }
+  .seg button.on { background: var(--sel); color: var(--fg); } .seg svg { width: 16px; height: 16px; }
+  .qleg { display: flex; gap: 14px; font-size: 12px; color: var(--mut); } .qleg i { display: inline-block; width: 16px; border-top: 2px solid; vertical-align: 3px; margin-right: 5px; }
+  #qplot { position: relative; } #qplot svg { display: block; width: 100%; } #qplot text { font: 11px "Segoe UI", sans-serif; fill: var(--mut); }
+  footer { color: var(--mut); font-size: 12.5px; } .fv { display: flex; justify-content: space-between; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  .card { margin-bottom: 26px; } [data-pane] > h2 { margin: 26px 0 4px; } [data-pane] > h2:first-child { margin-top: 0; } .card > h2 { margin-bottom: 6px; } footer { margin-top: 14px; } .btns.end { margin: 20px 0 12px; } .btns.end button { flex: 1; padding: 6px 4px; }
+
+  :root { --claude:#f0855a; --gemini:#64a8ff; --preview:#000; --veil:rgba(0,0,0,.4); --mut2:var(--mut); }
+  html[data-theme=light] { --mut:#535960; --grn:#116a35; --yel:#795300; --red:#b42419; }
+  main { padding:0 22px 16px; max-width:560px; margin:0 auto; }
+  .tabs { position:sticky; top:0; z-index:4; display:flex; gap:26px; align-items:center; background:var(--bg); border-bottom:1px solid var(--line2); margin-bottom:14px; }
+  .tabs button { background:transparent; padding:14px 0 12px; color:var(--mut); border:0; border-radius:0; border-bottom:2px solid transparent; margin-bottom:-1px; }
+  .tabs button.on { font-weight:600; border-color:var(--fg); color:var(--fg); }
+  .tabs button:hover { color:var(--fg); }
+  #theme { margin-left:auto; padding:6px; }
+  #theme svg { display:block; width:17px; height:17px; }
+  #hero { display:flex; align-items:center; gap:8px; color:var(--mut); font-size:13px; padding:4px 0 12px; }
+  #hero svg { width:17px; height:17px; }
+  #hero strong { color:var(--fg); }
+  .quota { margin:0; }
+  .quota .row { border-top:1px solid var(--line); border-bottom:0; padding:16px 0; }
+  .identity { display:grid; align-items:center; grid-template-columns:24px auto; }
+  .quota .k { width:auto; font-size:16px; font-weight:600; grid-column:2; }
+  .lamp3 { display:contents; }
+  .lamp3 .dot { grid-area:1/1; width:13px; height:13px; margin:0; }
+  .lamp3 .off { background:transparent; border:1.5px solid var(--mut); }
+  .as { grid-column:2; color:var(--mut); font-size:13px; }
+  .review + .as { color:var(--yel); font-weight:600; }
+  .error + .as { color:var(--red); font-weight:600; }
+  .qbox { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+  .q:only-child { grid-column:1/-1; }
+  .q { display:grid; grid-template-columns:auto 1fr; align-items:baseline; gap:6px 2px; }
+  .ql, .qt { font-size:12.5px; color:var(--mut); }
+  .qt { grid-area:3/1/4/3; }
+  .q .bar { grid-area:2/1/3/3; }
+  .qp { text-align:right; font-size:20px; font-weight:600; line-height:1.2; }
+  .wk:not(.high) .bar i { opacity:.65; }
+  .high .qp { color:var(--red); }
+  .quota .v { overflow-wrap:anywhere; }
+  .quota .btns button { padding:5px 10px; }
+  .quota .row:first-child .rtip { top:100%; bottom:auto; }
+  [data-pane=status] .card { margin-bottom:0; }
+  [data-pane=status] .card:not(.quota) { border-top:1px solid var(--line2); padding:6px 0; }
+  #items summary, .group > summary { font-weight:600; }
+  #items summary .muted { font-weight:400; }
+  .group { border-bottom:1px solid var(--line2); }
+  .group > summary { padding:12px 0; }
+  [data-pane=status] #items:first-child { border-top:0; padding-top:0; }
+  .group .card { margin:0; }
+  .group .row { padding:8px 0; }
+  .group select { max-width:58%; }
+  #animbox { padding-bottom:8px; }
+  .seg button:focus-visible, .tabs button:focus-visible { outline-offset:-3px; }
+  :focus-visible { scroll-margin-block:64px 8px; }
+  .toggle { padding:0; background:transparent; }
+  .toggle:hover { border-color:var(--fg); }
+  .week:hover .col:not(:hover) .stack { opacity:.45; }
+  .wap { width:100%; text-align:left; background:transparent; border:0; border-bottom:1px solid var(--line); }
+
+  .identity { width:116px; flex:none; }
+  .quota .k { gap:6px; }
+  .quota .row { padding:15px 0; }
+  @media(max-width:405px) {
+    .quota .row { display:block; }
+    .identity { width:auto; grid-template-columns:24px auto 1fr; margin-bottom:8px; }
+    .as { grid-column:3; text-align:right; }
+  }
 </style></head>
-<body><main>
-  <header><div class="logo"></div><div><h1>AI 狀態指示燈</h1><div class="ver" id="ver"></div></div><button class="themebtn" id="theme"></button></header>
-  <div id="upd"></div>
-  <nav class="tabs"><button data-tab="status">狀態</button><button data-tab="stats">統計</button><button data-tab="wifi">WiFi</button><button data-tab="settings">設定</button></nav>
-
-  <section data-pane="status">
-  <div class="hero" id="hero"></div>
-  <div class="card">
-    <div class="row"><div class="k">螢幕</div><div class="v" id="serial"></div></div>
-    <div class="row"><div class="k">韌體</div><div class="v" id="fw"></div></div>
-  </div>
-
-  <div class="card">
-    <div class="row"><div class="k ai">${LOGOS.claude}Claude</div><div class="v" id="quota"></div></div>
-    <div class="row"><div class="k ai">${LOGOS.chatgpt}ChatGPT</div><div class="v" id="q_chatgpt"></div></div>
-    <div class="row"><div class="k ai">${LOGOS.gemini}Gemini</div><div class="v" id="q_gemini"></div></div>
-  </div>
-
-  <div class="card items" id="items"></div>
-  </section>
-
-  <section data-pane="stats">
-  <div class="card" id="stats"></div>
-  <div class="card" id="usrc" style="display:none"></div>
-  <div class="card" id="qcard">
-    <div class="row" style="border:0;padding-bottom:2px"><div class="k">額度用量</div></div>
-    <div class="qbar"><div class="seg" id="qai"></div><div class="seg"><button data-qd="1">24 小時</button><button data-qd="7">7 天</button></div></div>
-    <div class="qleg" id="qleg"></div>
-    <div id="qplot"></div>
-  </div>
-  </section>
-
-  <section data-pane="wifi">
-  <div id="wifibox"></div>
-  <div class="hint" style="padding:0 4px 12px">連上後螢幕接充電器也能顯示（跟電腦同一個網路）。只支援 2.4 GHz；麥克風要插 USB。</div>
-  </section>
-
+<body><main><nav class="tabs"><button data-tab="status">狀態</button><button data-tab="stats">統計</button><button data-tab="wifi">WiFi</button><button data-tab="settings">設定</button><button id="theme"></button></nav><div id="upd"></div><section data-pane="status"><div id="hero"></div><div class="card quota"><div class="row"><div class="identity"><div class="k ai">${LOGOS.claude}<span class="an">Claude</span></div><div class="lamp3" data-as="claude"></div></div><div class="v" id="quota"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.chatgpt}<span class="an">ChatGPT</span></div><div class="lamp3" data-as="chatgpt"></div></div><div class="v" id="q_chatgpt"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.gemini}<span class="an">Gemini</span></div><div class="lamp3" data-as="gemini"></div></div><div class="v" id="q_gemini"></div></div></div><div class="card"><div class="row"><div class="k">螢幕</div><div class="v" id="serial"></div></div><div class="row"><div class="k">韌體</div><div class="v" id="fw"></div></div></div><div class="card items" id="items"></div></section><section data-pane="stats"><div class="card" id="stats"></div><div class="card" id="usrc" style="display:none"></div>
+  <div class="card" id="qcard"><h2>額度變化</h2><div class="qbar"><div class="seg" id="qai"></div><div class="seg"><button data-qd="1">24 小時</button><button data-qd="7">7 天</button></div></div><div class="qleg" id="qleg"></div><div id="qplot"></div></div></section>
+  <section data-pane="wifi"><div id="wifibox"></div><div class="note">連上後螢幕接充電器也能顯示，要跟電腦在同一個網路。只支援 2.4 GHz；麥克風要插 USB。</div></section>
   <section data-pane="settings">
-  <div class="card">
-    <div class="row sw"><div>連接 Claude Code<div class="hint" id="ccst"></div></div><div class="toggle" id="cc"></div></div>
-    <div class="row sw"><div>網頁版<div class="hint">要裝瀏覽器擴充功能</div><div class="hint" id="extst"></div></div><div class="toggle" id="ext"></div></div>
-  </div>
-  <div class="card" id="scrset"></div>
-  <div class="card" id="animbox"></div>
-  <div class="card">
-    <div class="row sw"><div>螢幕保護<div class="hint">待命後顯示時鐘</div></div>
-      <select id="saver">
-        <option value="0">關閉</option><option value="30s">30 秒</option><option value="1">1 分鐘</option><option value="3">3 分鐘</option>
-        <option value="5">5 分鐘</option><option value="10">10 分鐘</option><option value="15">15 分鐘</option>
-        <option value="30">30 分鐘</option><option value="60">1 小時</option>
-      </select></div>
-    <div class="row sw"><div>額度重置提醒<div class="hint"><a href="#" data-cmd="toast-test" style="color:var(--blue);text-decoration:none">測試</a></div></div>
-      <select id="remind">
-        <option value="0">關閉</option><option value="50">用量 ≥ 50%</option><option value="80">用量 ≥ 80%</option>
-        <option value="90">用量 ≥ 90%</option><option value="100">用完時</option>
-      </select></div>
-    <div class="row sw"><div>外觀</div><div class="seg"><button data-theme-set="light">淺色</button><button data-theme-set="dark">深色</button></div></div>
-    <div class="row sw"><div>開機自動執行</div><div class="toggle" id="auto"></div></div>
-    <div class="row sw"><div>檢查更新<div class="hint" id="updst"></div></div><div class="toggle" id="updchk"></div></div>
-    <div class="row sw"><div>讀 claude.ai 對話狀態<div class="hint" id="chatsyncst"></div></div><div class="toggle" id="chatsync"></div></div>
-  </div>
-
-  <div class="btns">
-    <button id="demo">播放測試畫面</button>
-    <button id="hide">隱藏視窗</button>
-    <button id="quit">結束程式</button>
-  </div>
+  <details class="group list"><summary>偵測</summary><div class="card"><div class="row sw"><div>Claude Code<div class="hint" id="ccst"></div></div><button class="toggle" role="switch" id="cc"></button></div><div class="row sw"><div>網頁版<div class="hint" id="extst"></div></div><button class="toggle" role="switch" id="ext"></button></div><div class="row sw"><div>claude.ai 對話狀態<div class="hint" id="chatsyncst"></div></div><button class="toggle" role="switch" id="chatsync"></button></div></div>
+  </details><details class="group list" open><summary>螢幕</summary><div class="card" id="scrset"></div>
+  <div class="card"><div class="row sw"><div>螢幕保護<div class="hint">待命後顯示時鐘</div></div><select id="saver"><option value="0">關閉</option><option value="30s">30 秒</option><option value="1">1 分鐘</option><option value="3">3 分鐘</option><option value="5">5 分鐘</option><option value="10">10 分鐘</option><option value="15">15 分鐘</option><option value="30">30 分鐘</option><option value="60">1 小時</option></select></div>
+  <div class="row sw"><div>額度重置提醒<div class="hint"><a href="#" class="lk" data-cmd="toast-test">測試</a></div></div><select id="remind"><option value="0">關閉</option><option value="50">用量 ≥ 50%</option><option value="80">用量 ≥ 80%</option><option value="90">用量 ≥ 90%</option><option value="100">用完時</option></select></div></div>
+  </details><details class="group list"><summary>螢幕角色</summary><div class="card" id="animbox"></div>
+  </details><details class="group list"><summary>程式與外觀</summary><div class="card"><div class="row sw"><div>外觀</div><div class="seg"><button data-theme-set="light">淺色</button><button data-theme-set="dark">深色</button></div></div><div class="row sw"><div>開機自動執行</div><button class="toggle" role="switch" id="auto"></button></div><div class="row sw"><div>檢查更新<div class="hint" id="updst"></div></div><button class="toggle" role="switch" id="updchk"></button></div></div>
+  </details><div class="btns end"><button id="demo">播放測試畫面</button><button id="hide">隱藏視窗</button><button id="quit">結束程式</button></div>
   <div class="items" id="dbgbox"></div>
-  </section>
-  <footer>關閉視窗只會隱藏，程式繼續在背景執行（系統匣的圓形圖示可以再打開）<div class="copy" id="copy"></div></footer>
-</main></body>`;
+  <footer>關閉視窗只會隱藏，從系統匣圖示可以再打開。<div class="fv"><span id="ver"></span><span id="copy"></span></div></footer></section></main></body>`;
     const showTab = (t) => {
+      document.querySelector("main").scrollTop = 0;
+      window.scrollTo(0, 0);
       if (!document.querySelector(`[data-pane="${t}"]`)) t = "status";
       for (const el of document.querySelectorAll("[data-tab]")) el.classList.toggle("on", el.dataset.tab === t);
       for (const el of document.querySelectorAll("[data-pane]")) el.classList.toggle("on", el.dataset.pane === t);
       try { localStorage.setItem("aimonTab", t); } catch (_) {}
     };
     for (const el of document.querySelectorAll("[data-tab]")) el.onclick = () => showTab(el.dataset.tab);
+    document.addEventListener("keydown", e => {
+      if (e.target.matches(".wap") && ["Enter", " "].includes(e.key)) {
+        e.preventDefault();
+        e.target.click();
+      }
+    });
     let tab = "status";
     try { tab = localStorage.getItem("aimonTab") || tab; } catch (_) {}
     showTab(tab);
     let th = "dark";
     try { th = localStorage.getItem("aimonTheme") || th; } catch (_) {}
-    setTheme(th);
     document.getElementById("theme").onclick = () => setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+    setTheme(th);
     for (const b of document.querySelectorAll("[data-theme-set]")) b.onclick = () => setTheme(b.dataset.themeSet);
     document.getElementById("demo").onclick = () => window.aimonCmd("demo");
     document.getElementById("hide").onclick = () => window.aimonCmd("hide");
@@ -362,8 +319,8 @@
   var scrNames = {}; // 埠 → 螢幕種類（render 時更新）
 
   // 淺色 / 深色：顏色都是 CSS 變數，換 html 的 data-theme 就好；額度曲線的 SVG 也用變數，不用重畫
-  const SUN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`;
-  const MOON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>`;
+  const SUN = `<svg viewBox="0 0 24 24" style="fill:none;stroke:currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`;
+  const MOON = `<svg viewBox="0 0 24 24" style="fill:none;stroke:currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>`;
   function setTheme(t) {
     t = t === "light" ? "light" : "dark";
     document.documentElement.dataset.theme = t;
@@ -414,25 +371,28 @@
     if (dd === 1) return "明天 " + hm;
     return `${t.getMonth() + 1}/${t.getDate()}（${"日一二三四五六"[t.getDay()]}）${hm}`;
   }
-  // 額度卡片：短週期一條長條、長週期（本週 / 30 天）一條細的淡長條，各有重置倒數；滑鼠指著顯示精確重置時間
+  // 一家 AI 的額度：短週期、長週期（本週 / 30 天，長條淡一點）左右各一組，都直接寫重置的時刻
   let qRed = 90;   // 額度變紅的門檻（設定的「額度重置提醒」，0 = 不變紅），render 時更新
   function quotaBlock(ai, sl, p5, r5, wl, pw, rw) {
-    const line = (lb, p, r, thin) => {
-      const left = fmtLeft(r), tail = left ? `<span class="muted"> · ${left}後重置</span>` : "";
-      const c = qRed > 0 && p >= qRed ? "var(--red)" : BRAND[ai] || "var(--mut)";
-      return thin
-        ? `<div class="wline">${lb} <b>${Math.round(p)}%</b>${tail}</div><div class="bar wk"><i style="width:${Math.min(100, p)}%;background:${c}"></i></div>`
-        : `${lb} <b>${Math.round(p)}%</b>${tail}<div class="bar"><i style="width:${Math.min(100, p)}%;background:${c}"></i></div>`;
+    const line = (lb, p, r, wk) => {
+      const left = fmtLeft(r), c = qRed > 0 && p >= qRed ? "var(--red)" : BRAND[ai] || "var(--mut)";
+      return `<div class="q${wk ? " wk" : ""}${qRed > 0 && p >= qRed ? " high" : ""}"><span class="ql">${H(lb)}</span><b class="qp">${Math.round(p)}%</b><span class="qt">${left ? fmtAt(r).replace(/（.）/, " ") + " 重置" : r ? "等待更新" : "重置時間未知"}</span><div class="bar"><i style="width:${Math.min(100, p)}%;background:${c}"></i></div></div>`;
     };
     let h = "", tip = "";
-    if (p5 >= 0) { h += line(sl, p5, r5, false); if (r5) tip += `<div><span class="tk">${sl}</span>${Math.round(p5)}% · ${fmtAt(r5)} 重置</div>`; }
-    if (pw >= 0) { h += line(wl, pw, rw, p5 >= 0); if (rw) tip += `<div><span class="tk">${wl}</span>${Math.round(pw)}% · ${fmtAt(rw)} 重置</div>`; }
+    if (p5 >= 0) { h += line(sl, p5, r5, false); if (r5) tip += `<div><span class="tk">${sl}</span>${Math.round(p5)}%，${fmtAt(r5)} 重置</div>`; }
+    if (pw >= 0) { h += line(wl, pw, rw, p5 >= 0); if (rw) tip += `<div><span class="tk">${wl}</span>${Math.round(pw)}%，${fmtAt(rw)} 重置</div>`; }
     return `<div class="qbox">${h}${tip ? `<div class="rtip">${tip}</div>` : ""}</div>`;
   }
 
   async function render() {
     let s;
     try { s = JSON.parse(await window.aimonStatus()); } catch (e) { return; }
+    // 下面每秒重建對話清單與按鈕：記住鍵盤焦點在哪個控制項，重建後放回去
+    const active = document.activeElement || document.body;
+    const container = active.closest(".v, #items, #dbgbox, #upd");
+    const controls = "button, a, summary";
+    const pos = container ? [...container.querySelectorAll(controls)].indexOf(active) : -1;
+    const expanded = container?.querySelector("details")?.open;
     qRed = s.remindAt ?? 90;
     const $ = (id) => document.getElementById(id);
     $("ver").textContent = "版本 " + s.version;
@@ -453,7 +413,7 @@
     const q = s.quota;
     if (s.login === "out") {
       $("quota").innerHTML = `<span class="dot" style="background:var(--yel)"></span>尚未登入
-        <div class="hint">登入一次就會記住，之後自動在背景查詢額度。建議用 Email 登入（Google 登入在這個視窗可能會被擋）。</div>
+        <div class="hint">建議用電子郵件登入，Google 登入可能受限。登入後會自動查詢額度。</div>
         <div class="btns" style="margin-top:10px"><button class="primary" id="login">登入 Claude</button></div>`;
       $("login").onclick = () => window.aimonCmd("login");
     } else if (q && q.p5 >= 0) {
@@ -492,7 +452,7 @@
         el.innerHTML = `<span class="dot" style="background:var(--yel)"></span>尚未登入
           <div class="btns" style="margin-top:8px"><button class="primary" data-cmd="login:${ai}">登入 ${name}</button></div>`;
       } else if (p.err) {
-        el.innerHTML = `<span class="dot" style="background:var(--red)"></span>${p.err}
+        el.innerHTML = `<span class="dot" style="background:var(--red)"></span>${H(p.err)}
           <details><summary>詳細資訊（截圖給開發者）</summary><code>${(p.diag || "").replace(/[<&]/g, "")}</code></details>
           <div class="btns" style="margin-top:8px"><button data-cmd="poll:all">重新讀取</button><button data-cmd="login:${ai}">開啟 ${name}</button></div>`;
       } else {
@@ -515,11 +475,11 @@
     } else {
       $("fw").innerHTML = scr.map((x) => {
         const who = scr.length > 1 ? `<span class="muted">${H(x.port)}：</span>` : "", dev = H(x.fw || "");
-        if (x.net && !x.ota) return `<div>${who}${dev}${less(dev, fw.bundled) ? ` <span class="muted">→ 可更新到 ${fw.bundled}</span>` : ""} <span class="muted">· 這版要插 USB 更新一次，之後可以經 WiFi 更新</span></div>`;
+        if (x.net && !x.ota) return `<div>${who}${dev}${less(dev, fw.bundled) ? ` <span class="muted">可更新到 ${fw.bundled}</span>` : ""} <span class="muted">這版要插 USB 更新一次，之後可以經 WiFi 更新</span></div>`;
         return !dev || less(dev, fw.bundled)
-          ? `<div>${who}${dev ? dev : "舊版"} <span class="muted">→ 可更新到 ${fw.bundled}</span>
+          ? `<div>${who}${dev ? dev : "舊版"} <span class="muted">可更新到 ${fw.bundled}</span>
               <div class="btns" style="margin:6px 0 4px"><button class="primary" data-cmd="fwupdate:${H(x.port)}">更新${scr.length > 1 ? " " + H(x.port) : "螢幕韌體"}</button></div></div>`
-          : `<div>${who}${dev} <span class="muted">· 已是最新 · <a href="#" data-cmd="fwupdate:${H(x.port)}" style="color:inherit">重新寫入</a></span></div>`;
+          : `<div>${who}${dev} <span class="muted">已是最新</span> <a href="#" class="lk end" data-cmd="fwupdate:${H(x.port)}">重新寫入</a></div>`;
       }).join("");
     }
     renderScreenSettings(scr, BOARD);
@@ -531,13 +491,12 @@
     // Claude Code 對話、Claude App 背景對話（app:claude:bg:）用對話名稱
     const name = (it) => it.key.startsWith("cc:") || it.key.includes(":bg:") ? esc((it.buttons || [])[0] || "Claude Code") : (NAMES[it.ai] || it.ai);
     const dbgOpen = !!($("dbg") && $("dbg").open);   // 每次重畫都會重建：記住除錯資訊是否展開
-    const listOpen = !!($("itemlist") && $("itemlist").open);
+    const listOpen = !$("itemlist") || $("itemlist").open;
     const busy = items.filter((it) => it.st !== "idle").length;
     $("items").innerHTML = items.length
-      ? `<details class="list" id="itemlist"${listOpen ? " open" : ""}><summary>偵測到的對話 ${items.length} 個${busy ? `<span class="muted"> · ${busy} 個進行中或待處理</span>` : ""}</summary>` + items.map((it) => {
+      ? `<details class="list" id="itemlist"${listOpen ? " open" : ""}><summary><span>${items.length} 個對話</span><span class="muted">${busy ? busy + " 個進行中或待處理" : "都在待命"}</span></summary>` + items.map((it) => {
           const [src] = it.key.split(":");
-          return `<div class="it"><span class="dot" style="background:${COL[it.st]}"></span>${name(it)}
-            <span class="muted">· ${SRC[src] || src}${it.focused ? " · 前景" : ""}</span> — ${ST[it.st] || it.st}</div>`;
+          return `<div class="it"><span class="dot" style="background:${COL[it.st]}"></span><span class="nm">${name(it)}</span><span class="muted">${SRC[src] || src}${it.focused ? "，前景" : ""}</span><span class="stt">${ST[it.st] || it.st}</span></div>`;
         }).join("") + `</details>`
       : `<div class="it muted">目前沒有偵測到 AI App 或 AI 網頁。<br>打開 Claude 桌面 App；網頁版要先裝瀏覽器擴充功能（設定分頁）。</div>`;
     // 網頁版沒裝擴充功能時偵測不到：講清楚，不然會以為壞掉
@@ -558,7 +517,7 @@
     let ccs = "";
     if (cc.err) ccs = `<span class="bad">${cc.err}</span>`;
     else if (cc.msg && cc.msg.startsWith("失敗")) ccs = `<span class="bad">${cc.msg}</span>`;
-    else if (cc.installed) ccs = cc.sessions ? `<span class="ok">● 偵測到 ${cc.sessions} 個 Claude Code 工作階段</span>` : (cc.msg || "已連接，等待 Claude Code 啟動（已開著的請重新啟動）");
+    else if (cc.installed) ccs = cc.sessions ? `<span class="ok">偵測到 ${cc.sessions} 個 Claude Code 工作階段</span>` : (cc.msg || "已連接，等待 Claude Code 啟動（已開著的請重新啟動）");
     $("ccst").innerHTML = ccs;
     renderExt(s.extension || {});
     $("auto").classList.toggle("on", !!s.autostart);
@@ -566,7 +525,7 @@
     $("chatsync").classList.toggle("on", !!cs.enabled);
     // 說明這個開關讀什麼（標題與時間，不讀內容），以及最近一次讀得到嗎
     $("chatsyncst").textContent = !cs.enabled ? "關閉：Code 模式時聊天的燈不亮，切回聊天模式才補上"
-      : "Claude App 的聊天在跑時讀對話標題與時間（不讀內容），Code 模式時也能亮燈" +
+      : "只讀取聊天標題和時間，讓 Code 模式也能亮燈" +
         (cs.failing ? "。最近讀不到（" + Number(cs.status || 0) + "），先用畫面偵測" : "");
     renderAppUpdate(s.appUpdate || {}, s.version);
     const sv = $("saver");
@@ -581,41 +540,53 @@
       if (![...rm.options].some((o) => o.value === v)) rm.add(new Option("用量 ≥ " + v + "%", v));
       rm.value = v;
     }
+    for (const input of document.querySelectorAll(".sw select, .sw input")) {
+      const label = input.closest(".sw").firstElementChild.firstChild;
+      if (label) input.ariaLabel = label.textContent.trim();
+    }
+    for (const b of document.querySelectorAll(".toggle")) {
+      b.setAttribute("aria-checked", b.classList.contains("on"));
+      b.ariaLabel = b.previousElementSibling.firstChild.textContent;
+    }
+    if (pos >= 0 && !active.isConnected) {
+      const next = container.querySelectorAll(controls)[pos];
+      if (next && next.textContent === active.textContent) {
+        if (next.matches("summary") && expanded !== undefined) next.parentElement.open = expanded;
+        next.focus({preventScroll:true});
+      }
+    }
   }
 
-  // 狀態分頁最上面：螢幕正在顯示的那家 AI。圓環 = 主要額度（Claude 5 小時；ChatGPT / Gemini 照各家的短週期，沒有就用長週期）
+  // 狀態分頁：最上面寫螢幕現在顯示哪一家；下面每家各一盞燈，取那家所有對話裡最需要注意的一項
+  // （不能照螢幕的狀態：螢幕可能正顯示你在看的待命對話，同一家另一個對話卻在生成）
   let heroSig = "";
   function renderHero(s) {
     const f = s.frame || {}, ai = f.ai, el = document.getElementById("hero");
-    let p = -1, lab = "", r = 0;
-    if (ai === "claude") { const q = s.quota || {}; if (q.p5 >= 0) { p = q.p5; lab = "5 小時"; r = q.r5; } }
-    else if (ai) {
-      const pv = (s.providers || {})[ai] || {}, q = pv.quota || {};
-      if (q.p5 >= 0) { p = q.p5; lab = pv.cached ? "上次用量" : pv.slabel || "5 小時"; r = q.r5; }
-      else if (q.pw >= 0) { p = q.pw; lab = pv.wlabel || "本週"; r = q.rw; }
+    const connected = (s.screens || []).some(x => x.verified);
+    const PRI = ["review", "error", "working", "done", "idle"], states = {};
+    for (const a of ["claude", "chatgpt", "gemini"]) {
+      const l = (s.items || []).filter((x) => x.ai === a).map((x) => x.st);
+      states[a] = PRI.find((x) => l.includes(x)) || (ai === a ? f.st : "");
     }
-    const left = fmtLeft(r);
-    const sig = JSON.stringify([ai, f.st, Math.round(p * 10), lab, left, qRed]);
+    const sig = JSON.stringify([states, ai, connected]);
     if (sig === heroSig) return;
     heroSig = sig;
-    if (!ai || ai === "none") { el.innerHTML = `<div class="sub" style="padding:10px 0">沒有偵測到 AI App 或 AI 網頁</div>`; return; }
-    const R = 40, C = 2 * Math.PI * R, col = qRed > 0 && p >= qRed ? "var(--red)" : BRAND[ai] || "var(--mut)";
-    el.innerHTML = `<div class="ring"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="${R}" fill="none" style="stroke:#2c2c2e" stroke-width="9"/>
-        ${p > 0 ? `<circle cx="50" cy="50" r="${R}" fill="none" style="stroke:${col}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${(C * Math.min(100, p) / 100).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 50 50)"/>` : ""}</svg>
-        <div class="num">${p >= 0 ? Math.round(p) + "%" : "--"}${lab ? `<small>${lab}</small>` : ""}</div></div>
-      <div style="min-width:0"><div class="nm">${LOGOS[ai] ? logo(ai) : ""}${NAMES[ai] || H(ai)}</div>
-        <span class="pill"><span class="dot" style="background:${COL[f.st] || "var(--mut)"}"></span>${ST[f.st] || H(f.st)}</span>
-        <div class="sub">螢幕正在顯示${left ? ` · ${left}後重置` : ""}</div></div>`;
+    el.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true" style="stroke:currentColor;fill:none;stroke-width:1.5"><rect x="2" y="3" width="16" height="11" rx="1.5"/><path d="M10 14v3M6 17h8"/></svg>` +
+      (connected ? `螢幕顯示 <strong>${ai && ai !== "none" ? NAMES[ai] || H(ai) : "待命"}</strong>` : "螢幕未連線");
+    for (const e of document.querySelectorAll("[data-as]")) {
+      const a = e.dataset.as, st = states[a];
+      e.innerHTML = `<span class="dot ${st || "off"}" style="${st ? "background:" + (COL[st] || "var(--mut)") : ""}"></span><span class="as">${st ? ST[st] || H(st) : "未偵測到"}</span>`;
+    }
   }
 
   // 網頁版擴充功能：開關、連線狀態、沒裝時的安裝步驟
   function renderExt(x) {
     document.getElementById("ext").classList.toggle("on", !!x.enabled);
-    const link = (cmd, t) => `<a href="#" data-cmd="${cmd}" style="color:var(--blue);text-decoration:none">${t}</a>`;
+    const link = (cmd, t) => `<a href="#" data-cmd="${cmd}" class="lk">${t}</a>`;
     let h = "";
     if (!x.enabled) h = "";
-    else if (x.connected) h = `<span class="ok">● 擴充功能已連線</span>${x.tabs ? ` · ${x.tabs} 個 AI 分頁` : " · 目前沒有開著 AI 網頁"}`;
-    else h = `<span style="color:var(--yel)">● 還沒裝</span><br>
+    else if (x.connected) h = `<span class="ok">擴充功能已連線</span>${x.tabs ? `，${x.tabs} 個 AI 分頁` : "，目前沒有開著 AI 網頁"}`;
+    else h = `<span style="color:var(--yel)">還沒裝</span><br>
       1. 打開 <b>chrome://extensions</b>，開「開發人員模式」<br>
       2. 「載入未封裝項目」→ 選 ${link("ext-folder", "這個資料夾")}`;
     document.getElementById("extst").innerHTML = h;
@@ -633,7 +604,7 @@
       h = `<div class="upd err"><div class="v"><span class="bad">更新失敗：${esc(u.err)}</span><div class="hint">目前的版本 ${esc(cur)} 照常執行</div></div>
         ${u.latest ? `<button class="primary" data-cmd="appupdate">再試一次</button>` : ""}</div>`;
     } else if (u.latest) {
-      h = `<div class="upd"><div class="v">有新版 <b>${esc(u.latest)}</b><div class="hint">目前 ${esc(cur)} · 設定會保留</div></div>
+      h = `<div class="upd"><div class="v">有新版 <b>${esc(u.latest)}</b><div class="hint">目前 ${esc(cur)}，設定會保留</div></div>
         <button class="primary" data-cmd="appupdate">更新</button></div>`;
     }
     if (h !== updSig) { updSig = h; document.getElementById("upd").innerHTML = h; }
@@ -641,11 +612,11 @@
     let st = "";
     if (!u.enabled) st = "";
     else if (u.checking) st = "檢查中…";
-    else if (u.checkErr) st = `<span class="bad">上次檢查失敗：${esc(u.checkErr)}</span> · <a href="#" data-cmd="appcheck" style="color:var(--blue);text-decoration:none">再檢查</a>`;
+    else if (u.checkErr) st = `<span class="bad">上次檢查失敗：${esc(u.checkErr)}</span>，<a href="#" data-cmd="appcheck" class="lk">再檢查</a>`;
     else if (u.checked) {
       const t = new Date(u.checked * 1000);
-      st = `${u.latest ? `有新版 ${esc(u.latest)}` : "已是最新版"} · <a href="#" data-cmd="appcheck" style="color:var(--blue);text-decoration:none">檢查</a>`;
-    } else st = `<a href="#" data-cmd="appcheck" style="color:var(--blue);text-decoration:none">立即檢查</a>`;
+      st = `${u.latest ? `有新版 ${esc(u.latest)}` : "已是最新版"}，<a href="#" data-cmd="appcheck" class="lk">檢查</a>`;
+    } else st = `<a href="#" data-cmd="appcheck" class="lk">立即檢查</a>`;
     document.getElementById("updst").innerHTML = st;
   }
 
@@ -719,15 +690,15 @@
     let st = "";
     if (a.job) st = a.job.startsWith("轉檔中") ? `<div class="hint">${H(a.job)}</div>`
       : a.job === "找不到 ffmpeg" ? ""
-      : `<div class="hint bad">${H(a.job)} · <a href="#" data-cmd="anim-clear" style="color:var(--blue);text-decoration:none">知道了</a></div>`;
+      : `<div class="hint bad">${H(a.job)}，<a href="#" data-cmd="anim-clear" class="lk">知道了</a></div>`;
     for (const p of prog) st += `<div class="hint ${p.includes("失敗") ? "bad" : ""}">${H(p)}</div>`;
-    if (!st && cur && amoled.some((x) => x.av === cur.crc)) st = `<div class="hint ok">● 已在螢幕上（主燈是 Claude 時顯示）</div>`;
+    if (!st && cur && amoled.some((x) => x.av === cur.crc)) st = `<div class="hint ok">已在螢幕上（主燈是 Claude 時顯示）</div>`;
     const need = !a.ffmpeg ? `<div class="hint" style="color:var(--yel)">新增影片要先安裝 ffmpeg：在 PowerShell 執行 <code>winget install Gyan.FFmpeg</code>，裝好再按一次「新增影片」</div>` : "";
-    box.innerHTML = `<div class="row sw"><div>螢幕角色<div class="hint">主燈是 Claude 時顯示在上方（1.75 吋 AMOLED）</div></div>
+    box.innerHTML = `<div class="row sw"><div>角色<div class="hint">1.75 吋 AMOLED 顯示 Claude 時使用</div></div>
         <select id="animsel"><option value="">Clawd（原作者）</option>${list.map((x) => `<option value="${H(x.id)}">${H(x.name)}</option>`).join("")}</select></div>
-      ${cur ? `<div class="row"><img src="${H(cur.preview)}" width="140" height="114" style="border-radius:8px;background:#000;image-rendering:pixelated">
-        <div class="hint" style="margin-left:10px">${cur.n} 格 · ${(cur.n * cur.ms / 1000).toFixed(1)} 秒循環</div></div>` : ""}
-      <div class="row"><div style="flex:1">${st}${need}<div class="hint">影片會裁成 140×114（上方圓弧外的角不顯示）、最長 8 秒（每秒 15 格），一直循環播放</div></div></div>
+      ${cur ? `<div class="row"><img src="${H(cur.preview)}" width="140" height="114" style="border-radius:8px;background:var(--preview);image-rendering:pixelated">
+        <div class="hint" style="margin-left:10px">${cur.n} 格，${(cur.n * cur.ms / 1000).toFixed(1)} 秒循環</div></div>` : ""}
+      <div class="row"><div style="flex:1">${st}${need}<div class="hint">裁成 140 × 114，兩個上角會被圓弧遮住。最長 8 秒，每秒 15 格，循環播放。</div></div></div>
       <div class="btns" style="padding:4px 0 10px"><button data-cmd="anim-add">新增影片…</button>${cur ? `<button data-cmd="anim-del:${H(cur.id)}">刪除這個</button>` : ""}</div>`;
     const s = document.getElementById("animsel");
     s.value = sel;
@@ -751,10 +722,10 @@
       const k = H(key), w = x && x.wifi;
       const where = x ? (x.net ? H(x.port) : `USB ${H(x.port)}`) : `<span class="muted">沒有連線</span>`;
       let st = "";
-      if (w && w.st === 2) st = `<span class="ok">● 已連線</span> ${H(w.ssid)}<div class="hint">${H(w.ip)} · ${sigTxt(w.rssi)}（${w.rssi} dBm）</div>`;
-      else if (w && w.st === 1) st = `<span style="color:var(--yel)">● 連線中…</span> ${H(w.ssid)}`;
-      else if (w && w.st === 3) st = `<span class="bad">● 連不上 ${H(w.ssid)}</span><div class="hint">密碼可能不對</div>`;
-      else if (w && w.st === 4) st = `<span class="bad">● 找不到 ${H(w.ssid)}</span><div class="hint">只支援 2.4 GHz</div>`;
+      if (w && w.st === 2) st = `<span class="ok">已連線</span> ${H(w.ssid)}<div class="hint">${H(w.ip)}，${sigTxt(w.rssi)}（${w.rssi} dBm）</div>`;
+      else if (w && w.st === 1) st = `<span style="color:var(--yel)">連線中…</span> ${H(w.ssid)}`;
+      else if (w && w.st === 3) st = `<span class="bad">連不上 ${H(w.ssid)}</span><div class="hint">密碼可能不對</div>`;
+      else if (w && w.st === 4) st = `<span class="bad">找不到 ${H(w.ssid)}</span><div class="hint">只支援 2.4 GHz</div>`;
       else if (conf) st = `${H(conf.ssid)}${conf.err ? `<div class="hint bad">${H(conf.err)}</div>` : `<div class="hint">等待螢幕連線…</div>`}`;
       else st = `<span class="muted">未設定</span>`;
       const micOn = x && x.set && x.set.mic;
@@ -776,8 +747,8 @@
         else if (sc) body += sc.aps.map((a) => {
           const cur = w && w.ssid === a.ssid && w.st === 2;
           const sec = a.sec === 2 ? "企業版（不支援）" : a.sec ? "需要密碼" : "開放";
-          return `<div class="row wap" data-wkey="${k}" data-ssid="${H(a.ssid)}" data-sec="${a.sec}">
-            <div class="nm">${cur ? `<span class="ok">✓</span> ` : ""}${H(a.ssid)}</div><div class="sig">${sec} · ${sigTxt(a.rssi)}</div></div>`;
+          return `<div class="row wap" tabindex="0" role="button" data-wkey="${k}" data-ssid="${H(a.ssid)}" data-sec="${a.sec}">
+            <div class="nm">${cur ? `<span class="ok">✓</span> ` : ""}${H(a.ssid)}</div><div class="sig">${sec}，${sigTxt(a.rssi)}</div></div>`;
         }).join("");
       } else {
         body = `<div class="row"><div class="hint">插 USB 才能修改</div>${conf ? `<button data-wforget="${k}" style="flex:none">忘記</button>` : ""}</div>`;
@@ -865,7 +836,7 @@
     for (const b of document.querySelectorAll("[data-qai]")) b.classList.toggle("on", b.dataset.qai === qAI);
     for (const b of document.querySelectorAll("[data-qd]")) b.classList.toggle("on", +b.dataset.qd === qDays);
     const [l5, lw] = qLabels(qAI), col = BRAND[qAI] || "var(--mut)", grey = col;   // 每週：同色調淡的虛線
-    document.getElementById("qleg").innerHTML = `<span><i style="border-color:${col}"></i>${l5}</span><span style="opacity:.6"><i style="border-color:${grey};border-top-style:dashed"></i>${lw}</span>`;
+    document.getElementById("qleg").innerHTML = `<span><i style="border-color:${col}"></i>${l5}</span><span><i style="border-color:${grey};border-top-style:dashed"></i>${lw}</span>`;
     const plot = document.getElementById("qplot");
     const sm = (qData && qData.samples) || [];
     if (!sm.length) { plot.innerHTML = `<div class="hint" style="padding:18px 0">還沒有資料（讀到額度後會開始記錄）</div>`; return; }
@@ -932,7 +903,7 @@
   });
   window.addEventListener("resize", () => { if (qData) drawQ(); });
 
-  const BRAND = { claude: "#f0855a", chatgpt: "var(--gpt)", gemini: "#64a8ff" };   // ChatGPT：深色主題淺灰、淺色主題黑色
+  const BRAND = { claude: "var(--claude)", chatgpt: "var(--gpt)", gemini: "var(--gemini)" };   // ChatGPT：深色主題淺灰、淺色主題黑色
   function fmtDur(sec) {
     sec = Math.round(sec || 0);
     if (sec < 60) return sec + " 秒";
@@ -949,7 +920,7 @@
     lastSrc = key;
     const el = document.getElementById("usrc");
     el.style.display = src.length ? "" : "none";
-    el.innerHTML = `<div class="row" style="border:0;padding-bottom:2px"><div class="k">本週用量來源</div><div class="hint" style="margin:0 0 0 auto">Claude${pw >= 0 ? ` · 本週已用 ${Math.round(pw)}%` : ""}</div></div>`
+    el.innerHTML = `<h2>Claude 本週用在哪裡</h2>`
       + src.map((x) => `<div class="srow src" title="佔本週已用量 ${Math.round(x.pct)}%"><div class="nm">${USRC[x.key] || H(x.name || x.key)}</div><div class="bar"><i style="width:${Math.max(1, x.limit)}%;background:${BRAND.claude}"></i></div><div class="val">${Math.round(x.limit)}%</div></div>`).join("")
       + `<div style="height:6px"></div>`;
   }
@@ -959,7 +930,7 @@
     if (key === lastStats) return;
     lastStats = key;
     const today = s.today || [];
-    let h = `<div class="row" style="border:0;padding-bottom:2px"><div class="k">今日統計</div></div>`;
+    let h = `<h2>今日</h2>`;
     if (!today.length) {
       h += `<div class="hint" style="padding:4px 0 12px">今天還沒有偵測到生成。</div>`;
     } else {
@@ -967,9 +938,9 @@
       let tc = 0, ts = 0;
       for (const [ai, c, sec] of today) {
         tc += c; ts += sec;
-        h += `<div class="srow"><div class="nm" title="${NAMES[ai] || H(ai)}" aria-label="${NAMES[ai] || H(ai)}">${LOGOS[ai] ? logo(ai) : H(NAMES[ai] || ai)}</div><div class="bar"><i style="width:${Math.max(3, (sec / max) * 100)}%;background:${BRAND[ai] || "var(--mut)"}"></i></div><div class="val">${c} 次 · ${fmtDur(sec)}</div></div>`;
+        h += `<div class="srow"><div class="nm" title="${NAMES[ai] || H(ai)}" aria-label="${NAMES[ai] || H(ai)}">${LOGOS[ai] ? logo(ai) : H(NAMES[ai] || ai)}</div><div class="bar"><i style="width:${Math.max(3, (sec / max) * 100)}%;background:${BRAND[ai] || "var(--mut)"}"></i></div><div class="val"><span>${c} 次</span><span>${fmtDur(sec)}</span></div></div>`;
       }
-      h += `<div class="hint" style="padding:2px 0 8px">合計 ${tc} 次 · ${fmtDur(ts)}</div>`;
+      h += `<div class="srow sum"><div class="nm"></div><div class="bar"></div><div class="val"><span>${tc} 次</span><span>${fmtDur(ts)}</span></div></div>`;
     }
     const week = s.week || [];
     if (week.some((d) => d.secs)) {
@@ -978,7 +949,7 @@
       const WD = "日一二三四五六";
       const leg = ["claude", "chatgpt", "gemini"].map((ai) => `<span><i style="background:${BRAND[ai]}"></i>${NAMES[ai]}</span>`).join("");
       const short = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m` : sec >= 60 ? `${Math.round(sec / 60)}m` : sec ? `${sec}s` : "");
-      h += `<div class="whead"><span class="hint" style="margin:0">最近 7 天（生成時間）</span><span class="leg">${leg}</span></div><div class="week" id="week"><div class="base"></div><div class="wtip" id="wtip"></div>` + week.map((d, i) => {
+      h += `<div class="whead"><h2>最近 7 天生成時間</h2><span class="leg">${leg}</span></div><div class="week" id="week"><div class="base"></div><div class="wtip" id="wtip"></div>` + week.map((d, i) => {
         const segs = ["gemini", "chatgpt", "claude"].map((ai) => {
           const v = (d.secs || {})[ai] || 0;
           return v ? `<div style="height:${Math.max(2, (v / wmax) * 96)}px;background:${BRAND[ai]}"></div>` : "";
@@ -995,8 +966,8 @@
         const all = Object.values(secs).reduce((a, b) => a + b, 0), allC = Object.values(cnt).reduce((a, b) => a + b, 0);
         if (!all) { tip.style.display = "none"; return; }
         const [mm, dd] = (d.day || "").split("/").map(Number);
-        let t = `<div class="d">${mm}/${dd}（${"日一二三四五六"[d.wd]}）· ${fmtDur(all)} · ${allC} 次</div>`;
-        for (const ai of ["claude", "chatgpt", "gemini"]) if (secs[ai]) t += `<div class="r"><span><i style="background:${BRAND[ai]}"></i>${NAMES[ai]}</span><span>${fmtDur(secs[ai])} · ${cnt[ai] || 0} 次</span></div>`;
+        let t = `<div class="d">${mm}/${dd}（${"日一二三四五六"[d.wd]}），${fmtDur(all)}，${allC} 次</div>`;
+        for (const ai of ["claude", "chatgpt", "gemini"]) if (secs[ai]) t += `<div class="r"><span><i style="background:${BRAND[ai]}"></i>${NAMES[ai]}</span><span>${fmtDur(secs[ai])}，${cnt[ai] || 0} 次</span></div>`;
         tip.innerHTML = t;
         tip.style.display = "block";
         const cr = c.getBoundingClientRect(), wr = wk.getBoundingClientRect();

@@ -36,6 +36,55 @@ func TestViewedAIShowsItsBusiestItem(t *testing.T) {
 	}
 }
 
+// 2026-12-23 實測：Orca 的工作區裡同時有 Claude Code 和 Codex，兩個都算「正在看」。
+// 以前看到 Codex 跟主燈不同家就換過去，再繞回待命的 Claude：背景有 Claude 對話在跑，主燈卻是待命
+func TestViewingTwoAIsKeepsBusyMain(t *testing.T) {
+	s, now := newTestState()
+	at := ms(*now)
+	busy := Item{Key: "cc:busy", AI: "claude", Gen: true, GenSince: at}
+	ccIdle := Item{Key: "cc:here", AI: "claude", Focused: true}
+	cxIdle := Item{Key: "cx:here", AI: "chatgpt", Focused: true}
+	check := func(name, ai, st string, dots int, list ...Item) {
+		t.Helper()
+		s.ApplyScan(list)
+		if f := s.BuildFrame(); f.AI != ai || f.St != st || len(f.O) != dots {
+			t.Fatalf("%s：應該是 %s %s、%d 個點，得到 %s %s %v", name, ai, st, dots, f.AI, f.St, f.O)
+		}
+	}
+	check("背景 Claude 在跑", "claude", "working", 0, busy, ccIdle, cxIdle)
+	// 正在看的 Claude 也在跑（22:08:58 的紀錄：claude idle，兩個生成中都變成小圓點）
+	ccGen := Item{Key: "cc:here", AI: "claude", Focused: true, Gen: true, GenSince: at}
+	check("兩個 Claude 都在跑", "claude", "working", 1, busy, ccGen, cxIdle)
+	// 背景在跑的是 Codex
+	cxBusy := Item{Key: "cx:busy", AI: "chatgpt", Gen: true, GenSince: at}
+	check("背景 Codex 在跑", "chatgpt", "working", 0, cxBusy, ccIdle, cxIdle)
+	// 主燈本來是沒在看的 Gemini：換成你看的兩家裡最需要注意的，不是剛好排前面的那家
+	gem := Item{Key: "web:gemini", AI: "gemini", Gen: true, GenSince: at + 1}
+	check("Gemini 和 Claude 在跑", "claude", "working", 1, gem, busy, ccIdle, cxIdle)
+	check("Gemini 和 Codex 在跑", "chatgpt", "working", 1, gem, cxBusy, ccIdle, cxIdle)
+	// 只看著 Codex：照舊跟著你看的那家
+	check("只看著 Codex", "chatgpt", "idle", 1, busy, cxIdle)
+}
+
+// 同時看著兩家，離開後大家都待命：留在螢幕剛才顯示的那家
+func TestIdleKeepsShownAIAfterViewingTwo(t *testing.T) {
+	for _, ai := range []string{"claude", "chatgpt"} {
+		s, now := newTestState()
+		cc, cx := Item{Key: "cc:here", AI: "claude"}, Item{Key: "cx:here", AI: "chatgpt"}
+		busy := Item{Key: "zz:busy", AI: ai, Gen: true, GenSince: ms(*now)}
+		vcc, vcx := cc, cx
+		vcc.Focused, vcx.Focused = true, true
+		s.ApplyScan([]Item{busy, vcc, vcx})
+		if f := s.BuildFrame(); f.AI != ai || f.St != "working" {
+			t.Fatalf("%s 在跑：%+v", ai, f)
+		}
+		s.ApplyScan([]Item{cc, cx})
+		if f := s.BuildFrame(); f.AI != ai || f.St != "idle" {
+			t.Fatalf("離開後應該留在 %s：%+v", ai, f)
+		}
+	}
+}
+
 func TestFocusedGeneratingThenDone(t *testing.T) {
 	s, now := newTestState()
 	s.ApplyScan([]Item{{Key: "app:claude", AI: "claude", Focused: true}})

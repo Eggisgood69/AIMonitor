@@ -44,6 +44,7 @@ windows/                   Go 程式（Windows only，WebView2）
   wifi.go / wifiscreen_windows.go   螢幕的 WiFi：設定指令（wscan / wifi / wforget）、沒插 USB 時用 TCP 連到螢幕（跟 USB 共用 serveScreen）
   codex.go                 Codex 對話紀錄（~/.codex/sessions 的 rollout-*.jsonl）→ cx:<id> 項目，跟 ChatGPT App 畫面項目配對去重
   orca.go / orca_windows.go   Orca（使用者主要在這裡跑 Claude Code / Codex，但不是每個人都用）：問它你正在看哪個工作區
+  portrescue.go            哪些序列埠不碰、卡住時要不要自動重置（可跨平台測試）
   fileutil.go              `writeFileAtomic`（先寫暫存檔再改名），settings.json / stats.json 用
   reminder.go / notify_windows.go   額度重置提醒 + Windows Toast
   （設定視窗的顏色：額度長條、今日統計、7 天圖、額度曲線都用各家品牌色 `BRAND`（跟韌體 BRANDS 同色），每週 / 長週期同色調淡、到 `remindAt` 門檻變紅；額度卡片的提示框叫 `.rtip`，`.qtip` 是額度曲線的，撞名過）
@@ -96,7 +97,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.5、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.6、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -295,6 +296,9 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   方向 / 亮度 / 外接 LED / 自動轉向每塊分開（settings.json 的 `screens`，key = hello 的 `id`，舊韌體用埠名稱；screenset.go）：
   frame 裡的 rot / bri / led / arot 依螢幕換掉；沒設過的項目用共用值（`rotation` / `brightness` / `led` / `noAutoRot`）。設定視窗指令 `scr:<key>:<bri|rot|led>:<值>`（rot 可以是 `auto`）
   12 秒沒回應的埠（例如 COM3 的 CH340 別的裝置）記成 `quietPort`：已經有螢幕連上時就不再去開它，直到拔掉重插
+  別的板子不要亂碰（1.19.6，portrescue.go）：使用者的另一塊 ESP32（303A:1001，USB ID 跟螢幕一樣）沒在讀序列埠 → 每次 1 秒就寫入逾時，等不到 12 秒的跳過，連續 3 次就被重置，
+  而且重置時板子從 USB 消失一下、`quietPort` 又被清掉 → 每 12 秒重置一次、共 134 次。現在沒回過 hello 的埠只救一次（可能真的是卡住的螢幕），之後每 2 分鐘連連看、不重置；回過 hello 才重新算，重置最多每 2 分鐘一次。
+  `rescue` 拔掉也不清（同上原因）。`notScreens` = 一定不是螢幕的 USB ID，完全不開：3.5 吋電腦監控螢幕 1A86:5722（UsbMonitor）
 - 韌體更新只用已連線並回應 hello 的埠（`pickFirmwareTarget`），依 `hw` 選韌體，只暫停那個埠（`fwPort`）；
   `FlashApp` 先讀 ROM magic 暫存器（0x40001000）比對映像檔標頭的晶片 ID（C3 = 5、S3 = 9），不符就不擦除
 - 燒錄（flasher.go）：**不要送 FLASH_END(1)**，它會讓 ROM 直接跳進韌體、螢幕卡在全黑；
@@ -418,6 +422,10 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   收尾 1-2 秒有一顆名稱就叫「Stop」的按鈕 → 每講一次話 app:claude 就假的「生成中 → 完成」一次（四天 109 次，綠燈誤亮、統計多算三四成）。按鈕名稱跟真的一樣，加排除字沒用 →
   monitor.ps1 `Test-ClaudeWindow`：有網頁但沒有一個是 claude.ai 的視窗不讀（一個網頁都讀不到時照舊讀）。
   驗證方法：App 的 main.log 每次語音輸入結束有一行 `[sableOtter] stt: ws close`，拿時間對 AIMonitor 紀錄的 `app:claude=working`（1.19.3 同一秒或晚一秒就亮；1.19.4 實測 12 次都沒有）
+- 讀 Claude App 畫面的成本（1.19.6，2026-12-23）：UI Automation 每問一次屬性都是跨行程，CPU 主要算在 **Claude App** 頭上，看 monitor.ps1 自己的 CPU 看不出來
+  → 量 Claude 主視窗那個行程的 CPU（開 / 關各量一次；`claude` 這個名稱也包含 Claude Code CLI，不要用名稱加總）。
+  `Read-Claude` 一次 FindAll 把按鈕、側邊欄狀態、模式按鈕連同屬性拿回來（CacheRequest），元素用 `.Cached` 讀，**不要用 `.Current`**（又會一個一個問）。
+  `Get-ButtonNames` 留給 ChatGPT / Gemini / 試算表，按鈕名稱的規則兩邊一樣，要一起改。改這裡要新舊兩版對同一個視窗比對輸出（沒有的狀態用 WPF 假視窗模擬）
 - Orca（1.19.4，2026-12-22 實測 Orca 1.4.318）：一個視窗裡很多工作區，Claude Code 的 hooks、Codex 的紀錄都照常收得到，缺的是「你正在看哪個」。
   前景是 Orca 時執行它自己的指令 `orca worktree ps --json`（執行檔旁的 `resources\bin\orca.exe`；微軟 MSI 編輯器也叫 Orca.exe，沒有這個檔就不是），取 `isActive` 的工作區資料夾跟對話的資料夾比（一個包一個時算最裡面的）。
   一次約 0.5 秒、CPU 約 0.15 秒，所以只在 Orca 在前景而且有 cc / cx 的燈亮著時才問（有完成等著看 3 秒、只有生成中 6 秒），沒裝 Orca 完全不跑。問不到 = 當作沒在看，不猜。只分得到工作區，同一個工作區的好幾個分頁分不出來。

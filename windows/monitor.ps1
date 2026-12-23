@@ -125,10 +125,10 @@ function Test-ClaudeWindow([IntPtr]$hwnd) {
   return $other -eq 0
 }
 
-function Get-ButtonNames([IntPtr]$hwnd, [string]$ai = '') {
+function Get-ButtonNames([IntPtr]$hwnd) {
   $names = New-Object System.Collections.Generic.List[string]
   try {
-    $root = if ($ai -eq 'claude') { Get-ClaudeRoot $hwnd } else { $UIA::FromHandle($hwnd) }
+    $root = $UIA::FromHandle($hwnd)
     $els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
     foreach ($e in $els) {
       try {
@@ -146,6 +146,47 @@ function Get-ButtonNames([IntPtr]$hwnd, [string]$ai = '') {
     }
   } catch {}
   return ,$names
+}
+
+# Claude App 的視窗一次讀完：按鈕、側邊欄狀態、模式按鈕，連同要用的屬性一起拿回來（CacheRequest）。
+# 以前按鈕、側邊欄各找一次（各自再找一次網頁），每個按鈕的名稱等屬性又一個一個問，每秒一輪 Claude 要多花約 70 ms CPU（2026-12-23 實測）。
+# 回傳 names = 按鈕名稱（規則跟 Get-ButtonNames 一樣，兩邊要一起改）、side = 側邊欄狀態與模式按鈕（Update-ClaudeBg 用），都照畫面上的順序。
+# 快取的屬性要用 .Cached 讀（.Current 會再去問一次 App）；Get-RowTitle / Is-Selected 只用在少數幾個元素上，照舊直接問
+$claudeCond = New-Object System.Windows.Automation.OrCondition($btnCond, $sideCond)
+$claudeCache = New-Object System.Windows.Automation.CacheRequest
+foreach ($x in @($UIA::NameProperty, $UIA::ControlTypeProperty, $UIA::IsOffscreenProperty, $UIA::ClassNameProperty)) { $claudeCache.Add($x) }
+function Find-Claude([IntPtr]$hwnd, $cond) {
+  $root = Get-ClaudeRoot $hwnd
+  $scope = $claudeCache.Activate()
+  try { return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) } finally { $scope.Dispose() }
+}
+function Read-Claude([IntPtr]$hwnd) {
+  $names = New-Object System.Collections.Generic.List[string]
+  $side = New-Object System.Collections.Generic.List[object]
+  $els = New-Object System.Collections.Generic.List[object]
+  try { foreach ($e in (Find-Claude $hwnd $claudeCond)) { $els.Add($e) } }
+  catch {
+    # 一起查失敗：分開各查一次，一邊讀不到不會連另一邊也沒有（停止鈕連續讀不到 1.5 秒就會誤亮完成）
+    $els.Clear()
+    foreach ($c in @($btnCond, $sideCond)) { try { foreach ($e in (Find-Claude $hwnd $c)) { $els.Add($e) } } catch {} }
+  }
+  $button = [System.Windows.Automation.ControlType]::Button
+  foreach ($e in $els) {
+    try {
+      $c = $e.Cached
+      $n = [string]$c.Name
+      $type = $c.ControlType
+      if ($type -ne $button) { $side.Add(@{ el = $e; name = $n; type = $type }); continue }
+      if (-not $n) { continue }
+      $n = $n.Trim()
+      if ($n -match $RETRY_RE) {
+        if ([string]$c.ClassName -match '\bbutton-icon\b') { continue }
+        if ($c.IsOffscreen) { $names.Add('~' + $n); continue }
+      }
+      if (-not $c.IsOffscreen) { $names.Add($n) }
+    } catch {}
+  }
+  return @{ names = $names; side = $side }
 }
 
 function Get-Url([IntPtr]$hwnd) {
@@ -262,20 +303,20 @@ function Emit-ClaudeBg([string]$t, $s, [bool]$focused, [long]$now) {
                                      review = [bool]($s.review -and $s.gen); reviewSince = $s.reviewSince; finishedAt = $s.finishedAt; seen = $now; buttons = @($t) }
 }
 
-function Update-ClaudeBg($wins, [bool]$focused, [string]$view, [long]$now, [bool]$viewStop = $false) {
+# $reads：每個視窗的 Read-Claude 結果
+function Update-ClaudeBg($reads, [bool]$focused, [string]$view, [long]$now, [bool]$viewStop = $false) {
   $mode = ''
   $chatBusy = $false
   $chatWait = $false
   $running = @{}
   $waiting = @{}
   $unread = @{}
-  foreach ($p in $wins) {
+  foreach ($p in $reads) {
     try {
-      $els = (Get-ClaudeRoot $p.MainWindowHandle).FindAll([System.Windows.Automation.TreeScope]::Descendants, $sideCond)
-      foreach ($e in $els) {
-        $c = $e.Current
-        $n = [string]$c.Name
-        if ($c.ControlType -eq [System.Windows.Automation.ControlType]::RadioButton) {
+      foreach ($x in $p.side) {
+        $e = $x.el
+        $n = $x.name
+        if ($x.type -eq [System.Windows.Automation.ControlType]::RadioButton) {
           if ($n -match '^Claude') {
             if (Is-Selected $e) { $mode = 'chat' }
             if ($n -match $BUSY_RE) { $chatBusy = $true }
@@ -506,13 +547,19 @@ function Scan {
     $diag.Add(("{0} App：行程 {1} 個、視窗 {2} 個" -f $a.ai, $procs.Count, $wins.Count))
     if ($wins.Count -eq 0) { if ($a.ai -eq 'claude') { $bg.Clear() } elseif ($a.ai -eq 'chatgpt') { $bgGpt.Clear() }; continue }
     $names = New-Object System.Collections.Generic.List[string]
-    foreach ($p in $wins) { $names.AddRange((Get-ButtonNames $p.MainWindowHandle $a.ai)) }
+    $reads = @()
+    if ($a.ai -eq 'claude') {
+      $reads = @($wins | ForEach-Object { Read-Claude $_.MainWindowHandle })
+      foreach ($x in $reads) { $names.AddRange($x.names) }
+    } else {
+      foreach ($p in $wins) { $names.AddRange((Get-ButtonNames $p.MainWindowHandle)) }
+    }
     $focused = [bool]($procs | Where-Object { $_.Id -eq $fgPid })
     $view = Get-View $names
     $side = @{ busy = $false; wait = $false }
     if ($a.ai -eq 'claude') {
       $viewStop = [bool]($names | Where-Object { $_ -match $STOP_RE -and $_ -notmatch $STOP_NOT_RE } | Select-Object -First 1)
-      $side = Update-ClaudeBg $wins $focused $view $now $viewStop
+      $side = Update-ClaudeBg $reads $focused $view $now $viewStop
     }
     elseif ($a.ai -eq 'chatgpt') { $side = Update-ChatGPTSide $wins $focused $now $hidden; $view = $side.view }
     Update-Item ('app:' + $a.ai) $a.ai $focused $names $now $view $side.busy $side.wait

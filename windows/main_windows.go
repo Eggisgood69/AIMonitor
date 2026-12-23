@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.5"
+const version = "1.19.6"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -440,22 +440,19 @@ var (
 
 // 各埠的連線狀態（serialLoop 與各埠的連線共用，受 portMu 保護）
 var (
-	portMu      sync.Mutex
-	running     = map[string]bool{}      // 這個埠正在連線中（不要重複開）
-	skipPort    = map[string]time.Time{} // 不回應的埠（其他 USB 裝置）暫時跳過
-	quietPort   = map[string]bool{}      // 試過、沒回應的埠：已經有螢幕連上時就不再去開它，直到拔掉重插
-	openErr     = map[string]string{}    // 每個埠上次開啟失敗的原因（一樣的錯誤只記一次）
-	stuckCount  = map[string]int{}       // 連續幾次「一連上就寫入逾時」
-	lastRecover = map[string]time.Time{} // 上次因為「螢幕沒回應」自動重開的時間
-	scrStats    = map[string]*screenStats{}
+	portMu    sync.Mutex
+	running   = map[string]bool{}        // 這個埠正在連線中（不要重複開）
+	skipPort  = map[string]time.Time{}   // 不回應的埠（其他 USB 裝置）暫時跳過
+	quietPort = map[string]bool{}        // 試過、沒回應的埠：已經有螢幕連上時就不再去開它，直到拔掉重插
+	openErr   = map[string]string{}      // 每個埠上次開啟失敗的原因（一樣的錯誤只記一次）
+	rescue    = map[string]*portRescue{} // 每個埠的自動重置紀錄（portrescue.go）；拔掉也不清：重置時板子會從 USB 消失一下
+	scrStats  = map[string]*screenStats{}
 )
 
 // 螢幕收得到資料、卻沒在解析（畫面顯示 Disconnected）時，寫入不會失敗，只能靠定時打招呼發現
 const (
 	pingEvery     = 15 * time.Second // 連線中每 15 秒打一次招呼
 	noAnswerAfter = 40 * time.Second // 這麼久都沒回應 = 螢幕沒在解析資料
-	recoverGap    = 2 * time.Minute  // 自動重開螢幕最多每 2 分鐘一次，避免一直重開
-	quietSkip     = 2 * time.Minute  // 不回應的埠多久後再試（還沒有任何螢幕連上時）
 )
 
 // 所有連線中的螢幕（依埠名稱排序）
@@ -501,6 +498,10 @@ func serialLoop() {
 		for p := range quietPort {
 			if !present[p] { // 拔掉了：重插時再試
 				delete(quietPort, p)
+			}
+		}
+		for p := range skipPort {
+			if !present[p] {
 				delete(skipPort, p)
 			}
 		}
@@ -558,9 +559,10 @@ func runScreen(port string, multi bool) {
 	sp.Close()
 	serMu.Lock()
 	delete(screens, port)
+	verified := sc.stat.Verified
 	serMu.Unlock()
 	logf("disconnected %s after %s (%s)", port, time.Since(openedAt).Round(time.Second), why)
-	recoverSerial(port, why, openedAt)
+	recoverSerial(port, why, openedAt, verified)
 }
 
 // 一塊螢幕的連線（USB 序列埠或 WiFi 的 TCP）
@@ -662,36 +664,34 @@ func serveScreen(sc *screenConn, sp screenLink, port string, multi bool, stop fu
 	return why, openedAt
 }
 
-// USB 連線斷了之後：螢幕卡住、沒在解析資料就重開它
-func recoverSerial(port, why string, openedAt time.Time) {
-	// 一連上就寫入逾時 = 螢幕上沒有程式在讀（卡在燒錄模式或當機，畫面全黑）：連續 3 次就自動重置
-	portMu.Lock()
-	if strings.HasPrefix(why, "write:") && time.Since(openedAt) < 5*time.Second {
-		stuckCount[port]++
-	} else {
-		stuckCount[port] = 0
-	}
-	stuck := stuckCount[port] >= 3
-	if stuck {
-		stuckCount[port] = 0
-	}
+// USB 連線斷了之後：螢幕卡住（一連上就寫入逾時，畫面全黑）、沒在解析資料（畫面 Disconnected）就重開它。
+// 沒回過 hello 的埠可能是別的板子，只救一次（portrescue.go）
+func recoverSerial(port, why string, openedAt time.Time, verified bool) {
+	quickFail := strings.HasPrefix(why, "write:") && time.Since(openedAt) < 5*time.Second
 	notAnswering := strings.HasPrefix(why, "screen not answering")
-	since := time.Since(lastRecover[port])
-	recover := notAnswering && since > recoverGap
-	if recover {
-		lastRecover[port] = time.Now()
+	portMu.Lock()
+	r := rescue[port]
+	if r == nil {
+		r = &portRescue{}
+		rescue[port] = r
+	}
+	last := r.last
+	reset, skip := r.closed(time.Now(), verified, quickFail, notAnswering)
+	if skip {
+		skipPort[port] = time.Now().Add(quietSkip)
 	}
 	portMu.Unlock()
-	if stuck {
-		logf("%s is not reading, resetting the screen", port)
-		resetScreen(port)
-	}
-	// 螢幕活著但沒在解析資料（畫面 Disconnected）：重開螢幕
-	if recover {
+	switch {
+	case reset && notAnswering:
 		logf("%s: resetting the screen (not answering)", port)
 		resetScreen(port)
-	} else if notAnswering {
-		logf("%s: still not answering, already reset %s ago; reconnecting only", port, since.Round(time.Second))
+	case reset:
+		logf("%s is not reading, resetting the screen", port)
+		resetScreen(port)
+	case notAnswering:
+		logf("%s: still not answering, already reset %s ago; reconnecting only", port, time.Since(last).Round(time.Second))
+	case skip:
+		logf("%s is still not reading, may not be a screen; not resetting it again, retry in %s", port, quietSkip)
 	}
 	time.Sleep(time.Second)
 }

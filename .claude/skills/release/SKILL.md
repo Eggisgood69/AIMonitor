@@ -63,8 +63,13 @@ git diff --stat HEAD   # 再加上尚未 commit 的改動
    - 1.28 吋（c3）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32c3:CDCOnBoot=cdc' --input-dir build\firmware\c3 firmware\aimon`
    - AMOLED（s3a175）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB' --input-dir build\firmware\s3a175 firmware\aimon`
    （兩種都用 esp32 核心 2.0.9，安裝方式在 CLAUDE.md「建置」）
-4. 安裝並啟動：把 `windows\AIMonitor.exe` 複製到 `%LOCALAPPDATA%\AIMonitor\AIMonitor.exe`，再 `Start-Process` 那一份
-   （從安裝位置、不帶參數啟動 → 不會跳出設定視窗）
+4. 安裝並啟動：把 `windows\AIMonitor.exe` 複製到 `%LOCALAPPDATA%\AIMonitor\AIMonitor.exe`，再用 WMI 啟動那一份
+   （從安裝位置、不帶參數啟動 → 不會跳出設定視窗）。**不要用 `Start-Process`**：那樣 AIMonitor 會跟著 Claude App 一起被關掉
+   ```powershell
+   $exe = "$env:LOCALAPPDATA\AIMonitor\AIMonitor.exe"
+   Copy-Item windows\AIMonitor.exe $exe -Force -ErrorAction Stop
+   (Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$exe`"" }).ReturnValue   # 0 = 成功
+   ```
 5. 確認：`%LOCALAPPDATA%\AIMonitor\aimonitor.log` 最後幾行要有 `start v<新版>`，以及每塊螢幕的 `connected COMx`、`screen answered (fw <新韌體>, hw …)`
 
 只改電腦端時跳過第 3 步。燒錄失敗或螢幕沒回應就把錯誤原文給使用者；螢幕全黑參考 `docs/notes/screens-firmware.md` 的已知問題。

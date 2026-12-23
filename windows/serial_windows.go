@@ -62,7 +62,7 @@ func findDisplayPortInfos() []portInfo {
 				match, vid = true, v
 			}
 		}
-		if !match {
+		if !match || isKnownOther(ud) {
 			continue
 		}
 		dk, err := registry.OpenKey(usb, d, registry.ENUMERATE_SUB_KEYS)

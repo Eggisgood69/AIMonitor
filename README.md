@@ -53,6 +53,8 @@
 
 之後開機會自動執行，插上螢幕就能用。設定視窗從右下角系統匣圖示打開。
 
+<p align="center"><img src="docs/images/release-1.19.5.png" alt="設定視窗：狀態（淺色、深色）與統計" width="880"></p>
+
 ## 偵測得到什麼
 
 - **桌面 App**：Claude、ChatGPT（含 Codex）、Gemini，不用另外設定。

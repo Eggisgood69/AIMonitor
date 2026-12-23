@@ -58,8 +58,8 @@
 - **桌面 App**：Claude、ChatGPT（含 Codex）、Gemini，不用另外設定。
   - Claude App 的一般聊天在 **Code 模式**、或在背景用工具時，App 畫面上看不到它的狀態。所以聊天在跑時，AIMonitor 會用設定視窗登入的 claude.ai
     每 2 秒讀一次**對話列表**（只讀標題與更新 / 結束時間，不讀對話內容，只在有聊天在跑時讀），寫完就亮完成。
-    不想讓它讀的話，設定分頁關掉「讀 claude.ai 對話狀態」：Code 模式時聊天的燈就不亮，切回聊天模式後才照側邊欄補上。
-- **Claude Code**：設定視窗打開「連接 Claude Code」（會在 `~/.claude/settings.json` 加入 hooks，關掉就移除）。
+    不想讓它讀的話，設定分頁「偵測」裡關掉「claude.ai 對話狀態」：Code 模式時聊天的燈就不亮，切回聊天模式後才照側邊欄補上。
+- **Claude Code**：設定分頁「偵測」裡打開「Claude Code」（會在 `~/.claude/settings.json` 加入 hooks，關掉就移除）。
 - **Orca**：在 [Orca](https://github.com/stablyai/orca) 裡跑的 Claude Code 與 Codex 也會亮燈，不用設定。你打開那個工作區看過，綠燈就熄；別的工作區完成的會一直亮到你去看。沒裝 Orca 不受影響。
 - ChatGPT App 的**定時任務**自己跑的那幾次不亮燈、也不算進統計，只有等你核准時亮黃燈。
 - **網頁版**（claude.ai、chatgpt.com、gemini.google.com）：要裝附的瀏覽器擴充功能。
@@ -71,7 +71,7 @@
 - **好幾塊螢幕**：可以同時接，內容一樣，亮度 / 方向各自設定。
 - **AMOLED 用 WiFi**：設定視窗「WiFi」分頁選網路、輸入密碼，之後接充電器就能顯示，不用插電腦（只支援 2.4 GHz）。韌體更新也可以經 WiFi。
 - **AMOLED 當 USB 麥克風**：設定視窗把「麥克風」打開，電腦會多一支「AIMonitor Mic」，可以用 Win+H 語音輸入；錄音時背景會跟著說話音量淡淡亮起。
-- **AMOLED 自訂動畫**：設定視窗「螢幕角色」→「新增影片…」，用自己的影片（最長 8 秒）取代 Clawd。需要先裝 ffmpeg：`winget install Gyan.FFmpeg`。
+- **AMOLED 自訂動畫**：設定分頁「螢幕角色」→「新增影片…」，用自己的影片（最長 8 秒）取代 Clawd。需要先裝 ffmpeg：`winget install Gyan.FFmpeg`。
 - **統計**：設定視窗「統計」分頁有今日統計、最近 7 天、額度曲線，以及 Claude 本週額度用在哪裡（Claude Code、聊天、Cowork…）。
 - **額度重置提醒**：用量到門檻的額度，重置前 5 分鐘和重置時各提醒一次。
 - **外接 LED（WS2812）**：讓燈號從外殼透出來。1.28 吋接背面排座：DIN → **RX**、VCC → **3.3V**、GND → **GND**（不要接 IO8 焊點）；AMOLED 的 DIN 接 **GPIO16**。接好後在設定視窗打開「外接 LED」。
@@ -84,7 +84,7 @@
 
 ## 遇到問題
 
-- 燈號不對：設定視窗最下面「除錯資訊」截圖，加上紀錄檔 `%LOCALAPPDATA%\AIMonitor\aimonitor.log`，開 issue 回報。
+- 燈號不對：設定分頁最下面「除錯資訊」截圖，加上紀錄檔 `%LOCALAPPDATA%\AIMonitor\aimonitor.log`，開 issue 回報。
 - 額度讀不到：網站改版可能讀不到，設定視窗會顯示詳細資訊，截圖回報即可。
 - 用網頁燒錄器前，先在系統匣右鍵「結束程式」（序列埠不能兩個程式同時用）。
 

@@ -48,7 +48,11 @@ windows/                   Go 程式（Windows only，WebView2）
   reminder.go / notify_windows.go   額度重置提醒 + Windows Toast
   （設定視窗的顏色：額度長條、今日統計、7 天圖、額度曲線都用各家品牌色 `BRAND`（跟韌體 BRANDS 同色），每週 / 長週期同色調淡、到 `remindAt` 門檻變紅；額度卡片的提示框叫 `.rtip`，`.qtip` 是額度曲線的，撞名過）
   （設定視窗有淺色 / 深色兩套（1.15.0，右上角按鈕或設定分頁「外觀」，記在 localStorage `aimonTheme`，預設深色）：顏色全用 CSS 變數（`--card` `--fg` `--gpt` 等），**不要再寫死色碼**；
-  SVG 的 stroke / fill 屬性不吃 `var()`，要寫在 style。ChatGPT 的 LOGO 在 ui.js 執行時才改成 `fill:var(--gpt)`，原始碼保持白色（logogen.py 從那裡產生螢幕的 LOGO）。版面參考使用者給的淺色元件圖：卡片外一圈淡灰（box-shadow）、膠囊分頁、綠色漸層開關；狀態分頁最上面是黑色的「螢幕正在顯示」卡片）
+  SVG 的 stroke / fill 屬性不吃 `var()`，要寫在 style。ChatGPT 的 LOGO 在 ui.js 執行時才改成 `fill:var(--gpt)`，原始碼保持白色（logogen.py 從那裡產生螢幕的 LOGO）。）
+  （版面 1.19.5 重做，使用者要「極簡、去 AI 味」（從 9 個範例選的直式版）：純白 / 近黑平面、細線分區，**不要加回**卡片外框、陰影、漸層、膠囊按鈕、「·」「●」裝飾、大標題列。
+  狀態分頁：最上面寫「螢幕顯示 X」（沒接螢幕 = 螢幕未連線），下面每家一列 = 燈 + 官方 LOGO + 名稱 + 狀態，右邊兩個週期各有百分比、長條、重置時刻（不是倒數）；對話清單預設展開。
+  設定分頁分四組 `details.group`，預設只展開「螢幕」。淺色主題的燈用 `.dot` 自己的鮮豔顏色，`--yel` 等是給文字用的深色（黃色當燈會變咖啡色）。
+  `render()` 每秒重建清單與按鈕：不要加進場動畫，鍵盤焦點由 render 開頭 / 結尾記住再放回去）
   （統計分頁「本週用量來源」（1.19.0）：claude.ai 用量回應的 `seven_day_breakdown.rows`（state.go `parseUsageSources`），長條用 `percent_of_limit` = 佔每週上限（加起來約等於本週用量，
   跟 claude.ai 用量頁「本週」展開的一樣，使用者要的），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
   quotahist.go             額度歷史（quotahist.json，7 天；數字變了才記、沒變每 10 分鐘一點），統計分頁的額度曲線（`aimonQuotaHist`，只在那頁開著時每分鐘讀一次）
@@ -92,7 +96,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.4、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.5、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -317,6 +321,8 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   背景生成中 > 正在看的生成中 > 背景完成（1 分鐘後降到這裡）> 看過的錯誤 / 完成（8 秒）> 待機。**不跳 Windows 通知**（使用者不要，已移除）。
   正在看的是另一個 AI 時，主燈跟著你看的 AI（需審核、錯誤除外）。
   跟著你看的 AI 時用那家 AI 裡最需要注意的一項，不是畫面上那一項：以前 Codex 剛在背景完成、你在 Claude App 看著待機的對話、另一個 Claude Code 對話在跑時，主燈變成 Claude 待機、在跑的變小圓點（呼吸燈不亮，1.14.0 修）。
+  可能同時看著兩家（Orca 工作區裡有 Claude Code 也有 Codex，都算正在看）：主燈已經是其中一家就不換，不是的話用這兩家裡最需要注意的一項；`lastView` 記螢幕顯示的那家。
+  以前看到另一家就換過去、再被 `lastView` 換回待命的 Claude，背景有 Claude 在跑時主燈是待命（1.19.5 修）。
   大家都待命、你切到別的程式 / 網站時，主畫面留在你最後看的 AI（`State.lastView`）：以前同分時照名稱排，`app:chatgpt` 在 `app:claude` 前面，一點別的視窗就跳成 GPT（1.13.32 修）
 - Claude Code hooks 不知道你在看哪個對話：Stop 與 Claude App 停止鈕消失的時間差 4 秒內 = 同一個對話（`matchClaudeApp`），
   只亮一個綠燈、切回 App 一起熄。Claude App 背景任務的「停止此任務」、預覽伺服器的「停止此伺服器」不算生成中（monitor.ps1 `$STOP_NOT_RE`；

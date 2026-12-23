@@ -62,11 +62,12 @@ git diff --stat HEAD   # 再加上尚未 commit 的改動
 3. 韌體有改才燒，用 `build.ps1` 剛編好的檔案，不必重編，**每塊螢幕都要燒**：
    - 1.28 吋（c3）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32c3:CDCOnBoot=cdc' --input-dir build\firmware\c3 firmware\aimon`
    - AMOLED（s3a175）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB' --input-dir build\firmware\s3a175 firmware\aimon`
+   （兩種都用 esp32 核心 2.0.9，安裝方式在 CLAUDE.md「建置」）
 4. 安裝並啟動：把 `windows\AIMonitor.exe` 複製到 `%LOCALAPPDATA%\AIMonitor\AIMonitor.exe`，再 `Start-Process` 那一份
    （從安裝位置、不帶參數啟動 → 不會跳出設定視窗）
 5. 確認：`%LOCALAPPDATA%\AIMonitor\aimonitor.log` 最後幾行要有 `start v<新版>`，以及每塊螢幕的 `connected COMx`、`screen answered (fw <新韌體>, hw …)`
 
-只改電腦端時跳過第 3 步。燒錄失敗或螢幕沒回應就把錯誤原文給使用者；螢幕全黑參考 CLAUDE.md「燒錄」那段的已知問題。
+只改電腦端時跳過第 3 步。燒錄失敗或螢幕沒回應就把錯誤原文給使用者；螢幕全黑參考 `docs/notes/screens-firmware.md` 的已知問題。
 改到 `flasher.go`（一鍵更新）時，這條路不會測到它，要另外請使用者在設定視窗按「更新」驗證。
 
 ## 4. Commit
@@ -89,7 +90,8 @@ push 到 GitHub 之前，先把這次（以及上次 push 之後所有還沒 pus
 跟程式一起 push，不要讓 GitHub 上的說明落後於程式：
 
 - `README.md`：螢幕畫面、燈號、頁面、設定視窗、按鈕操作、安裝步驟有變就要改
-- `CLAUDE.md`：版本號那一行、新踩到的坑、主燈規則、待處理清單
+- `CLAUDE.md`：版本號那一行、主燈規則、目錄、協定（只放每次都用得到的，不要把坑寫回來）
+- `docs/notes/<主題>.md`：新踩到的坑寫進對應那一份；待處理在 `backlog.md`
 - 用 `git log origin/main..HEAD` 和 `git diff` 找出要寫的東西；畫面（`firmware/aimon/ui.h`）有改就重新產生預覽圖片，檢查圖片跟現在的畫面一致：
   `./firmware/preview/build-preview.ps1`（需要 zig：`winget install zig.zig`）。
   會更新 `docs/images/` 的 `states-v2.png`、`ais.png`、`pages-v6.png`、`demo-v2.gif`（GitHub 會快取圖片，內容改了就換新檔名，例如 -v3，並改 compose/main.go 與 README）（畫面用 AMOLED 466 版；狀態圖用 Claude，ais.png 是三家 AI 各一張）；新增畫面或狀態時順便改 `firmware/preview/preview.cpp` 的場景
@@ -107,7 +109,7 @@ AIMonitor 1.12.0 起會檢查 GitHub 最新的 Release 並提示使用者更新�
 `![說明](https://raw.githubusercontent.com/Eggisgood69/AIMonitor/v<版本>/docs/images/<檔名>)`。
 README 的圖沒有涵蓋這次的改動時，先另外產生一張只放改動頁面的圖、commit 進 `docs/images/`。純邏輯改動不用附。發完打開 Release 頁面確認圖片顯示得出來。
 
-它會確認工作目錄乾淨、commit 已 push，從這份程式碼重新 `go test` + 編 exe，再 `gh release create v<版本>` 上傳 `AIMonitor.exe`、`AIMonitor.exe.sha256` 與兩個完整韌體 `aimon-usb-esp32c3.bin`、`aimon-usb-esp32s3-amoled175.bin`（新板子第一次燒錄用，Release 說明會自動附上燒錄說明）。
+它會確認工作目錄乾淨、commit 已 push，從這份程式碼重新 `go test` + 編 exe，確認 exe 裡有 `AIMonitor/<版本>` 字串，再 `gh release create v<版本>` 上傳 `AIMonitor.exe`、`AIMonitor.exe.sha256` 與兩個完整韌體 `aimon-usb-esp32c3.bin`、`aimon-usb-esp32s3-amoled175.bin`（新板子第一次燒錄用，Release 說明會自動附上燒錄說明）。
 這是對外公開的動作：每次都要先問使用者，**不要在每次 build 時自動發**。只改文件、沒升版的 push 不用發。發完到 Release 頁面確認四個檔案都在。
 
 ## 回報

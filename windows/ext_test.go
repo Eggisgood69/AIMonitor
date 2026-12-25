@@ -67,3 +67,15 @@ func TestExtRequestAllowed(t *testing.T) {
 		t.Fatal("non-JSON should be rejected")
 	}
 }
+
+// 瀏覽器整個關掉時擴充功能來不及說「沒在看了」：前景是別的程式就不算正在看
+func TestExtensionForeground(t *testing.T) {
+	x := NewExtension()
+	x.Handle([]byte(`{"tabs":[{"id":1,"ai":"gemini","active":true}]}`))
+	for proc, want := range map[string]bool{"chrome": true, "Orca": false, "WindowsTerminal": false, "claude": false, "some-browser": true, "": true} {
+		x.SetForeground(proc)
+		if x.Items()[0].Focused != want {
+			t.Errorf("前景 %q：應該是 %v", proc, want)
+		}
+	}
+}

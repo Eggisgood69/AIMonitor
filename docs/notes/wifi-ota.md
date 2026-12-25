@@ -10,6 +10,11 @@
   韌體：`WiFi.setSleep(false)`（省電模式收資料晚 100-300 ms）、自己管重連（`setAutoReconnect(false)`，掃描時不能同時在連線）；
   USB 接的是充電器時寫 Serial 會卡住 → 狀態只在 USB 60 秒內有收到資料時才主動送（`g_usbRxMs`）。沒連上電腦時畫面最下面顯示「WIFI <IP>」等（ui.h `g_netHint`）。
   已驗證：掃描（實機 17 個 WiFi、開 WiFi 後剩餘記憶體 185 → 169 KB）；實測正常：連線、拔 USB 改接充電器（約 17 秒接上）、插回自動切 USB、WiFi 開著時 USB 麥克風（Win+H）；mDNS 182 ms 找到螢幕
+- 舊 IP 被別的裝置拿走（1.19.7，wifi.go `wifiTry`）：DHCP 把 A 的舊 IP 給了另一塊 AMOLED B 時，B 的 47323 也連得上，但 A 的金鑰不對、直接斷線。以前只看 TCP 連不連得上，
+  所以每 30 秒連一次 B、永遠不用 mDNS 找，還顯示要插 USB 重新設定。現在金鑰沒通過就在同一輪接著用名稱找；舊 IP 每一輪仍然先試（螢幕可能只是正被別台電腦連著，或 mDNS 被擋）。
+  新 IP 不在 TCP 連上時存，等螢幕回 hello 後的 `wst` 才存（`noteWifiState`）。只有 mDNS 說就是這塊螢幕、它又不接受金鑰時，才顯示「螢幕不接受這台電腦」（路由器的 DNS 可能是舊的，不算）。
+  連上後 12 秒沒回 hello 就放棄（`wifiHelloWait`）：舊 IP 上的別種裝置可能不斷線，以前會一直卡在那裡。
+  測試用假的螢幕涵蓋（wifi_test.go `TestWifiTry`），還沒用兩塊 AMOLED 實測
 - 經 WiFi 更新韌體（2026-11-12，韌體 1.12.0 / AIMonitor 1.16.0，ota.go、wifi.h `wifiOta`）：設定視窗的更新按鈕對 WiFi 連線的螢幕也能按。
   電腦先讓 WiFi 那條一般連線斷掉（`fwPort` = 「WiFi <IP>」，runWifiScreen 的 stop 看到就讓出來；`wifiLoop` 在 fwPort 清掉前不重連），另開一條 TCP：
   auth → `{"ota":{"n","sha"}}` → 螢幕 `Update.begin` 後回 `{"ota":"rdy"}` → 直接送 n 個位元組 → 螢幕比對 SHA256、`Update.end()`（映像檔驗證：晶片 ID、校驗和）→ `{"ota":"ok"}` 後重開。

@@ -45,6 +45,8 @@ type ccSession struct {
 	hostAt      time.Time // 上次看 entrypoint 的時間（不存檔）
 	Transcript  string    // 對話紀錄檔（.jsonl），用來發現你按了中斷
 	checkedAt   time.Time // 上次看紀錄檔的時間（不存檔）
+	PromptAt    int64     // 你最近一次送出訊息的時間：紀錄檔裡比這早的「中斷」是上一輪的
+	AskAgent    string    // 黃燈是哪個子代理要的（agent_id，空的 = 主對話）：別的代理還在跑不算你回答了
 }
 
 type ClaudeCode struct {
@@ -145,7 +147,8 @@ type ccEvent struct {
 	ToolName         string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`
 	TranscriptPath   string          `json:"transcript_path"`
-	Prompt           string          `json:"prompt"` // UserPromptSubmit：這一輪的內容
+	Prompt           string          `json:"prompt"`   // UserPromptSubmit：這一輪的內容
+	AgentID          string          `json:"agent_id"` // 在子代理裡觸發時才有
 }
 
 // 不是你送的那一輪：Claude App 自動叫醒（別的工作階段回報、背景工作結束、工作階段之間傳訊息）。
@@ -203,9 +206,11 @@ func ccTranscriptHost(path string) string {
 
 // 你按了中斷（Esc / 停止）時 Claude Code 不送 Stop，綠燈會一直亮：
 // 改看對話紀錄檔，最後一則對話是「[Request interrupted by user…」就當作停了
+// 紀錄檔是非同步寫入的：中斷後馬上再送一則，新訊息可能還沒寫進去，最後一則還是上一輪的中斷。
+// since = 這一輪送出的時間（ms，0 = 不知道），比它早的中斷不算（以前會把剛開始的這一輪熄掉，純文字回答整輪不亮）
 const ccInterruptCheck = 2 * time.Second
 
-func ccInterrupted(path string) bool {
+func ccInterrupted(path string, since int64) bool {
 	if !strings.EqualFold(filepath.Ext(path), ".jsonl") {
 		return false
 	}
@@ -223,8 +228,9 @@ func ccInterrupted(path string) bool {
 	lines := bytes.Split(b[:n], []byte{'\n'})
 	for i := len(lines) - 1; i >= 0; i-- {
 		var l struct {
-			Type    string `json:"type"`
-			Message struct {
+			Type      string `json:"type"`
+			Timestamp string `json:"timestamp"`
+			Message   struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
@@ -248,7 +254,11 @@ func ccInterrupted(path string) bool {
 		} else {
 			json.Unmarshal(l.Message.Content, &text)
 		}
-		return strings.HasPrefix(strings.TrimSpace(text), "[Request interrupted by user")
+		if !strings.HasPrefix(strings.TrimSpace(text), "[Request interrupted by user") {
+			return false
+		}
+		at, err := time.Parse(time.RFC3339Nano, l.Timestamp)
+		return err != nil || at.UnixMilli() >= since // 沒有時間就照舊當作這一輪的
 	}
 	return false
 }
@@ -344,7 +354,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 	case "UserPromptSubmit":
 		// 自動叫醒的一輪：你還沒回答的問題方塊還在，這一輪結束時要亮回黃燈（除非這一輪的 wrap_up 換掉了方塊）
 		keepAsk := s.Review && s.Asking && e.Prompt != "" && ccAutoPrompt(e.Prompt)
-		s.Gen, s.GenSince, s.Review = true, ms, false
+		s.Gen, s.GenSince, s.Review, s.PromptAt = true, ms, false, ms
 		s.Failed, s.ErrMsg = false, ""
 		s.Asking, s.AskAfter = false, keepAsk
 	case "PermissionRequest":
@@ -352,7 +362,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 		if !s.Review {
 			s.Review, s.ReviewSince = true, ms
 		}
-		s.AskAt, s.Waiting = ms, false
+		s.AskAt, s.Waiting, s.AskAgent = ms, false, e.AgentID
 	case "Notification":
 		// 只有「等你允許」的通知才算需審核（idle_prompt 等其他通知不理）
 		if e.NotificationType == "permission_prompt" || (e.NotificationType == "" && strings.Contains(strings.ToLower(e.Message), "permission")) {
@@ -372,7 +382,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 				if !s.Review {
 					s.ReviewSince = ms
 				}
-				s.Review, s.Waiting, s.Asking = true, true, true
+				s.Review, s.Waiting, s.Asking, s.AskAgent = true, true, true, e.AgentID
 				c.saveLocked() // 這裡就結束了：不存的話 AIMonitor 這時重開，黃燈會變回生成中
 				return nil
 			case "after":
@@ -386,7 +396,11 @@ func (c *ClaudeCode) Handle(body []byte) error {
 		if e.HookEventName == "PostToolUseFailure" && strings.HasSuffix(e.ToolName, "wrap_up") {
 			s.AskAfter = false // 帶 ask 的 wrap_up 失敗了：方塊沒出現，不算要問你
 		}
-		s.Review, s.Asking = false, false
+		// 還在等你允許、這個事件卻是別的代理（子代理跟主對話同時在跑）：不是你回答了，黃燈留著。
+		// 同一個代理同時用好幾個工具時分不出來，照舊當作回答了（PermissionRequest 沒有工具呼叫的 id 可以對）
+		if !s.Review || e.AgentID == s.AskAgent {
+			s.Review, s.Asking, s.AskAgent = false, false, ""
+		}
 	case "Stop":
 		if s.Gen || s.Review {
 			s.FinishedAt = ms
@@ -431,7 +445,7 @@ func (c *ClaudeCode) Items() []Item {
 		}
 		if (s.Gen || s.Review) && s.Transcript != "" && now.Sub(s.checkedAt) >= ccInterruptCheck {
 			s.checkedAt = now
-			if ccInterrupted(s.Transcript) {
+			if ccInterrupted(s.Transcript, s.PromptAt) {
 				s.Gen, s.Review, s.Waiting, s.Asking, s.AskAfter = false, false, false, false, false // 你自己停的：不亮完成
 				changed = true
 			}
@@ -506,7 +520,7 @@ func (c *ClaudeCode) Status() (sessions int, last time.Time) {
 // ---------- ~/.claude/settings.json 的 hooks 設定 ----------
 
 // 要掛上的事件（Notification 只聽「等你允許」）
-var ccEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PermissionDenied", "Notification", "Stop", "StopFailure", "SessionEnd"}
+var ccEvents = []string{"SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "Notification", "Stop", "StopFailure", "SessionEnd"}
 
 func isOurGroup(g interface{}) bool {
 	m, ok := g.(map[string]interface{})

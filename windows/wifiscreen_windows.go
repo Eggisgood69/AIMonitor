@@ -48,6 +48,9 @@ var (
 // 以前 WiFi 會趁這個空檔連上、馬上又因為 USB 回來而斷掉
 const usbGrace = 10 * time.Second
 
+// 連上後這麼久還沒回 hello 就放棄：螢幕 5 秒沒收到對的金鑰會自己斷線，但舊 IP 上的別種裝置可能一直不斷線
+const wifiHelloWait = 12 * time.Second
+
 // 這塊螢幕（id）現在有 USB 連線（已回應 hello）
 func usbHasID(id string) bool {
 	serMu.Lock()
@@ -99,36 +102,24 @@ func wifiLoop() {
 	}
 }
 
-// 先試記下的 IP，不行再用 mDNS 名稱找（DHCP 換了 IP）
-func wifiDial(key, ip string) (net.Conn, string, error) {
-	try := func(addr string) (net.Conn, error) {
-		return net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(wifiPort)), 2*time.Second)
+// 用名稱找螢幕（DHCP 換了 IP）：自己送 mDNS 查詢（Windows 內建的解析實測找不到），
+// 另外問系統（路由器的 DNS 可能也認得螢幕的主機名稱）
+func wifiLookup(key string) (string, []string) {
+	h := wifiHost(key)
+	if h == "" {
+		return "", nil
 	}
-	if ip != "" {
-		if c, err := try(ip); err == nil {
-			return c, ip, nil
+	mdns := mdnsLookup(h+".local", 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var others []string
+	addrs, _ := net.DefaultResolver.LookupIPAddr(ctx, h)
+	for _, a := range addrs {
+		if v4 := a.IP.To4(); v4 != nil {
+			others = append(others, v4.String())
 		}
 	}
-	if h := wifiHost(key); h != "" {
-		// 自己送 mDNS 查詢（Windows 內建的解析實測找不到），不行再問系統（路由器的 DNS 可能也認得螢幕的主機名稱）
-		cands := []string{mdnsLookup(h+".local", 1500*time.Millisecond)}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		addrs, _ := net.DefaultResolver.LookupIPAddr(ctx, h)
-		cancel()
-		for _, a := range addrs {
-			if v4 := a.IP.To4(); v4 != nil {
-				cands = append(cands, v4.String())
-			}
-		}
-		for _, a := range cands {
-			if a != "" && a != ip {
-				if c, err := try(a); err == nil {
-					return c, a, nil
-				}
-			}
-		}
-	}
-	return nil, "", errors.New("找不到螢幕")
+	return mdns, others
 }
 
 func wifiConnect(key, wkey, ip string) {
@@ -137,9 +128,36 @@ func wifiConnect(key, wkey, ip string) {
 		delete(wifiRunning, key)
 		wifiMu.Unlock()
 	}()
-	c, addr, err := wifiDial(key, ip)
-	if err != nil {
-		wifiMu.Lock()
+	why := ""
+	// 新的 IP 不在這裡存：螢幕回 hello 後會回報（noteWifiState），那時才確定是這塊螢幕
+	res := wifiTry(ip, func() (string, []string) { return wifiLookup(key) }, func(addr string) (bool, wifiResult) {
+		// 試前一個位址、找名稱要好幾秒，這段時間可能已經插上 USB、忘記 WiFi、開始更新韌體
+		giveUp := func() bool { return usbHasID(key) || !wifiConfigured(key) || fwUpdating() || fwPausedPort() != "" }
+		if giveUp() {
+			return true, wifiStopped
+		}
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(wifiPort)), 2*time.Second)
+		if err != nil {
+			return false, wifiNotFound
+		}
+		verified, w := runWifiScreen(key, wkey, addr, c)
+		switch {
+		case verified:
+			return true, wifiOK
+		case giveUp():
+			return true, wifiStopped
+		}
+		why = w
+		return true, wifiRejected
+	})
+	wifiMu.Lock()
+	defer wifiMu.Unlock()
+	switch res {
+	case wifiOK, wifiStopped:
+		wifiFails[key] = 0
+		delete(wifiErr, key)
+		wifiNext[key] = time.Now().Add(2 * time.Second)
+	case wifiNotFound:
 		n := wifiFails[key]
 		wifiFails[key] = n + 1
 		d := 10 * time.Second << min(n, 3) // 10、20、40、80 秒
@@ -148,32 +166,18 @@ func wifiConnect(key, wkey, ip string) {
 		}
 		wifiNext[key] = time.Now().Add(d)
 		wifiErr[key] = "找不到螢幕：確認螢幕有接電、跟電腦在同一個網路"
-		wifiMu.Unlock()
-		return
-	}
-	if addr != ip {
-		settingsMu.Lock()
-		if s := settings.Screens[key]; s != nil && s.WKey == wkey {
-			s.WIP = addr
-		}
-		settingsMu.Unlock()
-		saveSettings()
-	}
-	verified, why := runWifiScreen(key, wkey, addr, c)
-	wifiMu.Lock()
-	if verified {
-		wifiFails[key] = 0
-		delete(wifiErr, key)
-		wifiNext[key] = time.Now().Add(2 * time.Second)
-	} else { // 連上了卻沒回應：配對金鑰不對（螢幕被別台電腦設定過、或 NVS 清掉了）
+	case wifiWrongIP: // 舊 IP 上的可能是別的裝置，不能說是這塊螢幕不接受
+		wifiFails[key]++
+		wifiNext[key] = time.Now().Add(30 * time.Second)
+		wifiErr[key] = "找不到螢幕，之前的 IP 可能換給別的裝置了：確認螢幕有接電、跟電腦在同一個網路，還是不行再插 USB 重新設定 WiFi"
+	default: // 是這塊螢幕，但配對金鑰不對（被別台電腦設定過、或 NVS 清掉了）
 		wifiFails[key]++
 		wifiNext[key] = time.Now().Add(30 * time.Second)
 		wifiErr[key] = "螢幕不接受這台電腦（" + why + "），請插 USB 重新設定 WiFi"
 	}
-	wifiMu.Unlock()
 }
 
-// 一條 WiFi 連線：送配對金鑰、打招呼，之後跟 USB 一樣。回傳螢幕有沒有回應過
+// 一條 WiFi 連線：送配對金鑰、打招呼，之後跟 USB 一樣。回傳是不是這塊螢幕回應過
 func runWifiScreen(key, wkey, ip string, c net.Conn) (bool, string) {
 	defer c.Close()
 	if tc, ok := c.(*net.TCPConn); ok {
@@ -194,6 +198,7 @@ func runWifiScreen(key, wkey, ip string, c net.Conn) (bool, string) {
 	screens[mapKey] = sc
 	serMu.Unlock()
 	sendFrameNow()
+	started := time.Now()
 	why, openedAt := serveScreen(sc, link, port, false, func() string {
 		if usbHasID(key) {
 			return "screen is on USB now"
@@ -204,6 +209,9 @@ func runWifiScreen(key, wkey, ip string, c net.Conn) (bool, string) {
 		serMu.Lock()
 		v, id := sc.stat.Verified, sc.stat.ID
 		serMu.Unlock()
+		if !v && time.Since(started) > wifiHelloWait {
+			return "did not answer"
+		}
 		if v && id != key {
 			return "a different screen answered at this address"
 		}
@@ -214,7 +222,7 @@ func runWifiScreen(key, wkey, ip string, c net.Conn) (bool, string) {
 		return ""
 	})
 	serMu.Lock()
-	verified := sc.stat.Verified
+	verified := sc.stat.Verified && sc.stat.ID == key
 	if screens[mapKey] == sc {
 		delete(screens, mapKey)
 	}

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,11 +21,34 @@ const (
 	orcaPollLit  = 3 * time.Second // 有完成 / 錯誤 / 需審核亮著（切過去看了要快點熄）時多久問一次（一次約 0.5 秒）
 	orcaPollBusy = 6 * time.Second // 只有生成中的時候
 	orcaFresh    = 9 * time.Second // 問到的結果多久內算數
+	// Orca 裡的 Google CLI（Antigravity / Gemini CLI，見 orcaAgent）：電腦上有裝才問
+	orcaPollGoogle  = 6 * time.Second  // 有在跑的，或 Orca 在前景
+	orcaPollBack    = 15 * time.Second // Orca 在背景、沒有在跑的
+	orcaGoogleFresh = 45 * time.Second // 這麼久沒問到新的：不知道狀態，不亮
+	orcaAgentStale  = 30 * time.Minute // Orca 自己也是超過這麼久沒更新就不當成在跑
 )
 
 type orcaTree struct {
 	path   string // 已經 orcaPath 過
 	active bool
+}
+
+// Orca 裡的一個 Google CLI。Claude Code / Codex 有自己的來源（hooks、對話紀錄），Google 的 CLI 沒有，
+// 但 Orca 自己掛了它們的 hooks，`worktree ps` 每個工作區的 agents 就有狀態，不用另外改使用者的設定。
+// 欄位照 Orca 原始碼（stablyai/orca 的 runtime-worktree-contracts.ts），2026-12-25 查的；還沒用實機輸出對過
+type orcaAgent struct {
+	pane, path, label string
+	state             string // working / blocked / waiting / done
+	since             int64  // 這個狀態從什麼時候開始（ms）
+	ended             bool   // done 而且是正常做完（不是你中斷、不是不明原因結束）
+	failed            bool
+}
+
+type orcaRun struct {
+	orcaAgent
+	gen, review                       bool
+	genSince, reviewSince, finishedAt int64
+	bad                               bool // 上一輪是出錯結束
 }
 
 type OrcaView struct {
@@ -36,6 +60,10 @@ type OrcaView struct {
 	asked  time.Time
 	busy   bool // 正在問
 	failed bool // 上次問失敗（只在變化時記紀錄）
+
+	runs     map[string]*orcaRun // Google CLI，pane → 狀態
+	runsAt   time.Time           // 上次問到的時間
+	googleAt time.Time           // 上次為了 Google CLI 問的時間
 }
 
 func NewOrcaView() *OrcaView { return &OrcaView{now: time.Now} }
@@ -74,27 +102,139 @@ func (o *OrcaView) Poll(lit, busy bool) string {
 	if o.cli == "" || o.busy || !(lit || busy) || now.Sub(o.asked) < every {
 		return ""
 	}
-	o.asked, o.busy = now, true
+	o.asked, o.googleAt, o.busy = now, now, true
 	return o.cli
+}
+
+// 要不要為了 Google CLI 問一次（電腦上有裝才呼叫）。Orca 在背景也要問，不然在背景做完不會亮。
+// true 之後一定要呼叫 Apply 或 Gone
+func (o *OrcaView) PollGoogle() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	every := orcaPollBack
+	if o.cli != "" {
+		every = orcaPollGoogle
+	}
+	for _, r := range o.runs {
+		if r.gen {
+			every = orcaPollGoogle
+		}
+	}
+	now := o.now()
+	if o.busy || now.Sub(o.googleAt) < every {
+		return false
+	}
+	o.googleAt, o.busy = now, true
+	return true
+}
+
+// Orca 沒在執行：它裡面的 CLI 也都關了。回傳有沒有拿掉東西
+func (o *OrcaView) Gone() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.busy = false
+	had := len(o.runs) > 0
+	o.runs = nil
+	return had
 }
 
 // 問到的結果。cli = 當時問的指令（問的時候你切走了就不用）。changed = 打開的工作區變了；health = 讀得到 / 讀不到變了（要記紀錄）
 func (o *OrcaView) Apply(cli string, out []byte, err error) (changed, health bool, e error) {
 	var trees []orcaTree
+	var agents []orcaAgent
+	noAnswer := err != nil
 	if err == nil {
-		trees, err = orcaParse(out)
+		trees, agents, err = orcaParse(out, o.now())
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.busy = false
+	if err == nil {
+		changed = o.runsLocked(agents)
+	}
 	health = (err != nil) != o.failed
 	o.failed = err != nil
 	if cli != o.cli {
-		return false, health, err
+		return changed, health, err
+	}
+	if noAnswer {
+		// 指令這一次沒回答（逾時、Orca 正忙）：上一次的結果在 orcaFresh 內還算數，過了自然作廢。
+		// 以前一次沒回答就當作沒在看，主燈會跳到另一家、下一次又跳回來
+		if now := o.now(); now.Sub(o.at) <= orcaFresh {
+			o.asked = now.Add(-2 * time.Second) // 趁還算數時早一點再問
+		}
+		return changed, health, err
 	}
 	was := orcaActive(o.trees)
 	o.trees, o.at = trees, o.now()
-	return was != orcaActive(trees), health, err
+	return changed || was != orcaActive(trees), health, err
+}
+
+// 更新 Google CLI 的狀態（呼叫時要持有 o.mu）。只有看到它從在跑變成做完才算完成；
+// 第一次看到就已經做完的是舊的，兩次之間開始又做完的分不出來，都不亮（不猜）
+func (o *OrcaView) runsLocked(agents []orcaAgent) (changed bool) {
+	ms := o.now().UnixMilli()
+	next := map[string]*orcaRun{}
+	for _, a := range agents {
+		r := o.runs[a.pane]
+		if r == nil {
+			r = &orcaRun{}
+			changed = true
+		}
+		// 狀態開始的時間；遠端主機的時鐘可能不同，超出範圍就用現在
+		at := a.since
+		if at > ms || at <= 0 {
+			at = ms
+		}
+		wasGen, wasReview := r.gen, r.review
+		r.orcaAgent = a
+		r.review = a.state == "blocked" || a.state == "waiting"
+		r.gen = r.review || a.state == "working"
+		if r.gen && !wasGen {
+			r.genSince, r.bad = at, false
+		}
+		if r.review && !wasReview {
+			r.reviewSince = at
+		}
+		if wasGen && a.state == "done" && a.ended {
+			if at <= r.genSince {
+				at = ms
+			}
+			r.finishedAt, r.bad = at, a.failed
+		}
+		changed = changed || wasGen != r.gen || wasReview != r.review
+		next[a.pane] = r
+	}
+	changed = changed || len(next) != len(o.runs)
+	o.runs, o.runsAt = next, o.now()
+	return changed
+}
+
+// Google CLI → 偵測項目（Key = "or:<pane 後 8 碼>"）
+func (o *OrcaView) Items() []Item {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// 太久沒問到：不知道還在不在跑，不亮生成中 / 需審核。項目照樣送出（待命），
+	// 不送的話 state.go 會忘掉它，恢復時把看過的錯誤當成新的又亮一次
+	known := o.now().Sub(o.runsAt) <= orcaGoogleFresh
+	var out []Item
+	for _, r := range o.runs {
+		label := r.label
+		if r.path != "" {
+			label += " · " + r.path[strings.LastIndexByte(r.path, '/')+1:]
+		}
+		it := Item{
+			Key: "or:" + cxShort(r.pane), AI: "gemini", Focused: o.viewingLocked(r.path),
+			Gen: known && r.gen, GenSince: r.genSince, Review: known && r.review, ReviewSince: r.reviewSince, FinishedAt: r.finishedAt,
+			Failed: r.bad, Buttons: []string{label},
+		}
+		if r.bad {
+			it.Msg = "FAILED"
+		}
+		out = append(out, it)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
 }
 
 func orcaActive(trees []orcaTree) string {
@@ -111,6 +251,10 @@ func orcaActive(trees []orcaTree) string {
 func (o *OrcaView) Viewing(cwd string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.viewingLocked(cwd)
+}
+
+func (o *OrcaView) viewingLocked(cwd string) bool {
 	if o.cli == "" || cwd == "" || o.now().Sub(o.at) > orcaFresh {
 		return false
 	}
@@ -133,30 +277,85 @@ func orcaPath(p string) string {
 	return strings.ToLower(strings.TrimRight(strings.ReplaceAll(p, "\\", "/"), "/"))
 }
 
-func orcaParse(b []byte) ([]orcaTree, error) {
+// Orca 裡 agentType → 顯示名稱。Google 2026-06 起個人帳號的 Gemini CLI 改成 Antigravity CLI（agy），兩個都算 Gemini 那盞燈
+var orcaGoogle = map[string]string{"antigravity": "Antigravity", "gemini": "Gemini CLI"}
+
+func orcaParse(b []byte, now time.Time) ([]orcaTree, []orcaAgent, error) {
 	var d struct {
 		OK     bool `json:"ok"`
 		Result struct {
 			Worktrees []struct {
-				Path   string `json:"path"`
-				Active *bool  `json:"isActive"`
+				Path   string          `json:"path"`
+				Active *bool           `json:"isActive"`
+				Agents json.RawMessage `json:"agents"` // 另外解析：格式變了也不影響「正在看哪個工作區」
 			} `json:"worktrees"`
 		} `json:"result"`
 	}
 	if json.Unmarshal(b, &d) != nil {
-		return nil, errors.New("unexpected output") // 不寫出內容（裡面有對話）
+		return nil, nil, errors.New("unexpected output") // 不寫出內容（裡面有對話）
 	}
 	if !d.OK {
-		return nil, errors.New("not ok")
+		return nil, nil, errors.New("not ok")
 	}
 	var out []orcaTree
+	var agents []orcaAgent
 	for _, w := range d.Result.Worktrees {
 		if w.Active == nil {
-			return nil, errors.New("no isActive field")
+			return nil, nil, errors.New("no isActive field")
 		}
-		if p := orcaPath(w.Path); p != "" {
+		p := orcaPath(w.Path)
+		if p != "" {
 			out = append(out, orcaTree{p, *w.Active})
 		}
+		agents = append(agents, orcaAgents(w.Agents, p, now)...)
 	}
-	return out, nil
+	return out, agents, nil
+}
+
+// 一個工作區裡的 Google CLI。只取狀態與時間：prompt、訊息、工具內容不看
+func orcaAgents(raw json.RawMessage, path string, now time.Time) []orcaAgent {
+	var rows []struct {
+		Pane        string  `json:"paneKey"`
+		Type        string  `json:"agentType"`
+		State       string  `json:"state"`
+		Mode        string  `json:"workingMode"`
+		Since       float64 `json:"stateStartedAt"`
+		Updated     float64 `json:"updatedAt"`
+		Interrupted bool    `json:"interrupted"`
+		Unconfirmed bool    `json:"restoredUnconfirmed"` // Orca 重開後從存檔讀回來的，不知道還在不在跑
+		Owned       bool    `json:"structuredHostOwned"` // Orca 自己還握著那個行程，久沒更新也還活著
+		Main        *struct {
+			Outcome string  `json:"outcome"`
+			Since   float64 `json:"stateStartedAt"`
+		} `json:"mainAgent"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &rows) != nil {
+		return nil
+	}
+	var out []orcaAgent
+	for _, r := range rows {
+		label := orcaGoogle[r.Type]
+		if label == "" || r.Pane == "" {
+			continue
+		}
+		a := orcaAgent{pane: r.Pane, path: path, label: label, state: r.State, since: int64(r.Since)}
+		if r.Mode == "monitoring" {
+			a.state = "done" // 回答完了，只剩它開的背景指令（例如開發伺服器）還在跑：不是在生成
+		}
+		if a.state == "done" {
+			outcome := ""
+			if r.Main != nil {
+				outcome = r.Main.Outcome
+				if r.Main.Since > 0 {
+					a.since = int64(r.Main.Since) // 主代理自己什麼時候做完（整列的時間會含背景指令）
+				}
+			}
+			a.failed = outcome == "failure"
+			a.ended = !r.Interrupted && (outcome == "" || outcome == "success" || a.failed)
+		} else if r.Unconfirmed || !r.Owned && now.UnixMilli()-int64(r.Updated) > orcaAgentStale.Milliseconds() {
+			a.state = "" // 不知道還在不在跑：不亮
+		}
+		out = append(out, a)
+	}
+	return out
 }

@@ -693,3 +693,61 @@ func TestOrcaSessionNotPairedWithClaudeApp(t *testing.T) {
 		t.Fatal("統計要算兩次：", n)
 	}
 }
+
+// 終端機在前景時 Claude Code 和 Codex 都算正在看：Claude 的綠燈熄掉後，不能被旁邊一個沒跑完過的 Codex 對話搶走主畫面
+func TestIdleBothViewedKeepsShownAI(t *testing.T) {
+	s, now := newTestState()
+	gen := Item{Key: "cc:a", AI: "claude", Focused: true, Gen: true, GenSince: ms(*now)}
+	cx := Item{Key: "cx:a", AI: "chatgpt", Focused: true}
+	s.ApplyScan([]Item{gen, cx})
+	s.BuildFrame()
+	*now = now.Add(time.Second)
+	fin := Item{Key: "cc:a", AI: "claude", Focused: true, FinishedAt: ms(*now)}
+	for i := 0; i < 20; i++ {
+		s.ApplyScan([]Item{fin, cx})
+		if f := s.BuildFrame(); f.AI != "claude" {
+			t.Fatalf("第 %d 秒跳到 %s", i, f.AI)
+		}
+		*now = now.Add(time.Second)
+	}
+	// Codex 開始跑就換過去，跑完也留在它
+	s.ApplyScan([]Item{fin, {Key: "cx:a", AI: "chatgpt", Focused: true, Gen: true, GenSince: ms(*now)}})
+	if f := s.BuildFrame(); f.AI != "chatgpt" || f.St != "working" {
+		t.Fatalf("%+v", f)
+	}
+	s.ApplyScan([]Item{fin, cx})
+	if f := s.BuildFrame(); f.AI != "chatgpt" {
+		t.Fatalf("%+v", f)
+	}
+}
+
+// 電腦時鐘快 2 分鐘：重置時間換成電腦時鐘，不會提早歸零
+func TestQuotaLocalClock(t *testing.T) {
+	now := time.Unix(1792220000, 0)
+	q := Quota{R5: now.Unix() - 60, RW: 0}
+	q.toLocalClock(now.Add(-2*time.Minute).UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"), now)
+	if q.R5 != now.Unix()+60 || q.RW != 0 {
+		t.Fatal(q.R5-now.Unix(), q.RW)
+	}
+	for _, d := range []string{"", "亂碼", now.Add(-3 * time.Second).UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT")} {
+		before := q
+		if q.toLocalClock(d, now); q != before {
+			t.Fatalf("%q 不應該改", d)
+		}
+	}
+}
+
+func TestStallWatch(t *testing.T) {
+	var w stallWatch
+	for i := 0; i < stallLimit*3; i++ {
+		if w.Tick() {
+			t.Fatal("有輸出就不算卡住")
+		}
+		w.Beat()
+	}
+	for i := 1; i <= stallLimit; i++ {
+		if w.Tick() != (i == stallLimit) {
+			t.Fatal(i)
+		}
+	}
+}

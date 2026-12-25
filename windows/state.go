@@ -390,6 +390,16 @@ func (s *State) BuildFrame() Frame {
 	// 大家都待命、你也沒在看任何 AI（切到別的程式 / 別的網站）：主畫面留在你最後看的那家。
 	// 以前照排序最後一個條件（名稱）選，app:chatgpt 排在 app:claude 前面，點到別的視窗就跳成 GPT
 	// 同時看著兩家時記螢幕顯示的那家
+	// 看著的兩家都待命：也留在上次那家。待命項目的排序是「從沒完成過的排最前面」，不擋的話 Claude 的綠燈一熄，
+	// 旁邊一個沒跑過的 Codex 對話就把主畫面搶走（終端機在前景時兩家都算正在看，很常發生）
+	if main != nil && main.rank == 0 && main.it.AI != s.lastView && viewed[main.it.AI] && viewed[s.lastView] {
+		for i := range list {
+			if list[i].it.AI == s.lastView {
+				main = &list[i]
+				break
+			}
+		}
+	}
 	if main != nil && viewed[main.it.AI] {
 		s.lastView = main.it.AI
 	} else {
@@ -551,6 +561,26 @@ func parseClaudeUsage(raw json.RawMessage) (Quota, bool) {
 		q.PW, q.RW, ok = *w.Utilization, parseTime(w.ResetsAt), true
 	}
 	return q, ok
+}
+
+// 重置時間是伺服器時鐘，BuildFrame 用電腦時鐘判斷「過了沒」：電腦時鐘不準時（實測快約 2 分鐘）額度會提早歸零。
+// 用同一份回應的 Date 標頭換成電腦時鐘（跟 ChatGPT 的 reset_after_seconds 同樣的效果）。
+// 差 5 秒內不動：Date 只到秒、回應也有延遲，沒必要讓重置時間跟著跳
+func (q *Quota) toLocalClock(serverDate string, now time.Time) {
+	sv, ok := parseServerTime(serverDate)
+	if !ok {
+		return
+	}
+	d := now.Unix() - sv.Unix()
+	if abs64(d) <= 5 {
+		return
+	}
+	if q.R5 != 0 {
+		q.R5 += d
+	}
+	if q.RW != 0 {
+		q.RW += d
+	}
 }
 
 // 本週用量依來源分（Claude Code / 聊天 / Cowork…）的一列

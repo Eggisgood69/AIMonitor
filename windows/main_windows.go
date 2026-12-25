@@ -371,6 +371,26 @@ func runMonitor(onScan func([]Item, string)) {
 			time.Sleep(10 * time.Second)
 			continue
 		}
+		// 讀某個 App 的畫面時可能整個卡住（那個 App 沒回應）：不會結束、也不再輸出，三家桌面 App 的燈都停在最後一刻。
+		// 太久沒輸出就結束它，下面會重新啟動
+		var stall stallWatch
+		scanDone := make(chan struct{})
+		go func() {
+			tk := time.NewTicker(stallTick)
+			defer tk.Stop()
+			for {
+				select {
+				case <-scanDone:
+					return
+				case <-tk.C:
+					if stall.Tick() {
+						logf("monitor: no output for %v, killing it", stallTick*stallLimit)
+						cmd.Process.Kill()
+						return
+					}
+				}
+			}
+		}()
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for sc.Scan() {
@@ -387,6 +407,7 @@ func runMonitor(onScan func([]Item, string)) {
 				CMode string `json:"cmode"` // Claude App 的模式（chat / code）
 			}
 			if json.Unmarshal([]byte(line), &d) == nil {
+				stall.Beat()
 				diagMu.Lock()
 				monitorDiag = d.Diag
 				if !d.UIA {
@@ -394,9 +415,14 @@ func runMonitor(onScan func([]Item, string)) {
 				}
 				diagMu.Unlock()
 				claudeCode.SetForeground(d.FG)
+				extension.SetForeground(d.FG)
 				orcaView.SetForeground(orcaCLI(d.FGP, fileExists))
 				onScan(d.Items, d.CMode)
 			}
+		}
+		close(scanDone)
+		if sc.Err() != nil {
+			cmd.Process.Kill() // 不再讀它的輸出了（例如一行太長）：不結束的話 Wait 會一直等
 		}
 		werr := cmd.Wait()
 		logf("monitor exited (%v), restarting", werr)
@@ -920,7 +946,13 @@ var (
 
 func sendFrameNow() { pushFrame(true) }
 
+// 畫面偵測、hook、擴充功能、每秒的心跳都會送畫面：算好到送出要一次做完，
+// 不然先算好的舊畫面可能比新的晚送出，螢幕閃回上一個狀態（最多一秒）
+var pushMu sync.Mutex
+
 func pushFrame(force bool) {
+	pushMu.Lock()
+	defer pushMu.Unlock()
 	demoMu.Lock()
 	inDemo := time.Now().Before(demoUntil)
 	demoMu.Unlock()
@@ -1053,6 +1085,7 @@ func onUsage(raw string) {
 	var d struct {
 		Login  *bool           `json:"login"`
 		Usage  json.RawMessage `json:"usage"`
+		Now    string          `json:"now"` // 伺服器的 Date 標頭
 		Status int             `json:"status"`
 		Error  string          `json:"error"`
 		Diag   json.RawMessage `json:"diag"`
@@ -1096,6 +1129,7 @@ func onUsage(raw string) {
 		q, ok := Quota{}, false
 		if len(d.Usage) > 0 && string(d.Usage) != "null" {
 			q, ok = parseClaudeUsage(d.Usage)
+			q.toLocalClock(d.Now, time.Now())
 		}
 		diagMu.Lock()
 		usageTmp = false

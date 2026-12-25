@@ -20,7 +20,7 @@
   一次約 0.5 秒、CPU 約 0.15 秒，所以只在 Orca 在前景而且有 cc / cx 的燈亮著時才問（有完成等著看 3 秒、只有生成中 6 秒），沒裝 Orca 完全不跑。問不到 = 當作沒在看，不猜。只分得到工作區，同一個工作區的好幾個分頁分不出來。
   輸出裡有對話內容：只取 path / isActive，錯誤訊息也不能帶出原文。不要去讀 Orca 的 sqlite 或用畫面的 CSS class 判斷（改版就壞）。
   Claude Code 對話在哪裡跑：對話紀錄每則的 `entrypoint`（`orca`、`claude-desktop`、`cli`），同一個對話可以換程式續聊 → 看最後一則（`ccTranscriptHost`）。`orca` 的不跟 app:claude 配對（`notInApp`），前景是別的終端機時也不算在看。
-  1.19.7：
+  1.19.8：
   (1) 指令這一次沒回答（逾時、Orca 正忙）時，上一次的結果在 9 秒內（`orcaFresh`）還算數：以前一次沒回答就當作沒在看，主燈跳到另一家又跳回來。有回答但格式不對照舊馬上不用。
   (2) **Orca 裡的 Google CLI**（`or:<pane 後 8 碼>`，亮 Gemini 的燈）：讀同一份輸出的 `agents`（`agentType` = `antigravity` / `gemini`；Google 2026-06 起個人帳號的 Gemini CLI 改成 Antigravity CLI）。
   狀態是 Orca 自己掛在那些 CLI 上的 hooks 來的：`working`、`blocked` / `waiting`（亮黃燈）、`done`；`interrupted` 或 `mainAgent.outcome` 不是 success / failure 的結束不算完成，`workingMode: monitoring`（只剩背景指令在跑）算做完。
@@ -28,7 +28,7 @@
   只有 `~/.gemini` 有 `antigravity-cli` 或 `settings.json` 才問：Orca 在前景或有在跑的 6 秒一次，背景 15 秒一次（先看 orca.exe 有沒有在執行）。
   欄位照 Orca 原始碼（`src/shared/worktree/catalog/runtime-worktree-contracts.ts`）寫的，**還沒用實機輸出對過**。Claude / Codex 的列不用，它們有自己的來源。
 - 瀏覽器整個關掉時擴充功能來不及說「沒在看了」，最後一次回報 3 分鐘才過期，主燈一直跟著那個分頁 → 前景是 Claude / ChatGPT / Gemini App、Orca、檔案總管、終端機時，
-  分頁的「正在看」不算（`Extension.SetForeground`，1.19.7）。只列確定不是瀏覽器的，沒見過的程式照舊相信擴充功能
+  分頁的「正在看」不算（`Extension.SetForeground`，1.19.8）。只列確定不是瀏覽器的，沒見過的程式照舊相信擴充功能
 - Gemini 桌面程式（Google 出的 `%LOCALAPPDATA%\Google\Gemini\app-*\Gemini.exe`，行程名稱 `Gemini`）：停止鈕「停止回覆」跟網頁一樣，切到別的程式也讀得到（2026-11 實測）
 - Claude for Sheets（Google 試算表側欄，2026-10 實測）：生成時按鈕「Stop」、等允許時「Allow once Enter」「Always allow Ctrl Enter」「Deny Esc」，
   monitor.ps1 `$SHEETS_RE` 的分頁算成 `web:claude:sheets`。試算表也有 Gemini 側欄，所以要看得到 Claude 側欄自己的按鈕（`$SHEETS_CLAUDE`）才算；

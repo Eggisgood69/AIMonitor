@@ -104,6 +104,7 @@ func mergedScan(fromMonitor []Item) []Item {
 	lastScanMu.Unlock()
 	appPerms.Poll() // Claude App 紀錄檔新增的部分（權限詢問）
 	base = append(base, claudeCode.Items()...)
+	base = append(base, orcaView.Items()...) // Orca 裡的 Google CLI
 	if ext := extension.Items(); extEnabled() {
 		base = append(base, ext...)
 	}

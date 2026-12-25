@@ -137,7 +137,9 @@ func createProviders() {
 			p.idleAt = time.Now()
 			w.Navigate(p.idle)
 		}
+		provMu.Lock() // 這時別的 goroutine 可能已經在讀（登入視窗、額度重置後重讀）
 		provs[p.ai] = p
+		provMu.Unlock()
 	}
 }
 
@@ -197,11 +199,12 @@ func afterProviderRead(ai, result string) {
 }
 
 func showProvider(ai string) {
+	provMu.Lock()
 	p := provs[ai]
 	if p == nil {
+		provMu.Unlock()
 		return
 	}
-	provMu.Lock()
 	provSt[ai].LoginMode = true
 	p.full, p.fullAt = true, time.Now()
 	provMu.Unlock()
@@ -314,7 +317,10 @@ func onProviderUsage(ai, raw string) {
 		provMu.Unlock()
 	}
 	if hideNow {
-		if p := provs[ai]; p != nil {
+		provMu.Lock()
+		p := provs[ai]
+		provMu.Unlock()
+		if p != nil {
 			go func() {
 				time.Sleep(1500 * time.Millisecond)
 				wv.Dispatch(func() { procShowWindow.Call(p.hwnd, swHide) })

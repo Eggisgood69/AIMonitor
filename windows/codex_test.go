@@ -60,7 +60,7 @@ func findKey(list []Item, prefix string) *Item {
 	return nil
 }
 
-const cxID = "01a1b4e1-ff55-72f2-9305-ff4595f1fb40"
+const cxID = "01a1b4e1-0000-7000-8000-000000000001"
 
 // 開始 → 完成 → 中斷不算完成；長的 session_meta（超過緩衝區）也讀得到
 func TestCodexTurns(t *testing.T) {
@@ -70,7 +70,7 @@ func TestCodexTurns(t *testing.T) {
 	}
 	f.event("task_started")
 	it := findKey(f.merge(), "cx:")
-	if it == nil || !it.Gen || it.Key != "cx:95f1fb40" || it.AI != "chatgpt" || it.Buttons[0] != "Codex · Demo" {
+	if it == nil || !it.Gen || it.Key != "cx:00000001" || it.AI != "chatgpt" || it.Buttons[0] != "Codex · Demo" {
 		t.Fatalf("開始後：%+v", it)
 	}
 	f.step(15 * time.Second)
@@ -728,11 +728,11 @@ func TestCodexScheduledTurn(t *testing.T) {
 		t.Fatal("定時的不能算進統計：", n)
 	}
 	// 同一個對話你自己送的：照常亮、算一次
-	if fin, l := run("composer"); len(fin) != 1 || l != "cx:95f1fb40=working" || s.Lights() != "cx:95f1fb40=done" {
+	if fin, l := run("composer"); len(fin) != 1 || l != "cx:00000001=working" || s.Lights() != "cx:00000001=done" {
 		t.Fatalf("自己送的：完成 %v、生成時 %q、之後 %q", fin, l, s.Lights())
 	}
 	// 還沒看的完成，不會被之後的定時那一輪熄掉、也不會再算一次
-	if fin, l := run("automation_heartbeat_scheduled"); len(fin) != 0 || l != "cx:95f1fb40=done" || s.Lights() != "cx:95f1fb40=done" {
+	if fin, l := run("automation_heartbeat_scheduled"); len(fin) != 0 || l != "cx:00000001=done" || s.Lights() != "cx:00000001=done" {
 		t.Fatalf("之後的定時：完成 %v、生成時 %q、之後 %q", fin, l, s.Lights())
 	}
 	if n := len(s.TakeFinished()); n != 1 {
@@ -744,7 +744,7 @@ func TestCodexScheduledTurn(t *testing.T) {
 	bg.Gen, bg.GenSince, bg.Review, bg.ReviewSince = true, f.now.UnixMilli(), true, f.now.UnixMilli()
 	f.step(time.Second)
 	scan()
-	if l := s.Lights(); l != "cx:95f1fb40=review" {
+	if l := s.Lights(); l != "cx:00000001=review" {
 		t.Fatal("等你核准要亮黃燈：", l)
 	}
 	bg.Review = false
@@ -795,7 +795,7 @@ func TestCodexImportedThread(t *testing.T) {
 	f.started("composer")
 	f.step(time.Second)
 	s.ApplyScan(f.merge())
-	if l := s.Lights(); l != "cx:95f1fb40=working" {
+	if l := s.Lights(); l != "cx:00000001=working" {
 		t.Fatal("續聊要亮：", l)
 	}
 	f.step(10 * time.Second)

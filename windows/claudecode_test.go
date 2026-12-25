@@ -85,7 +85,7 @@ func TestClaudeCodeQuestions(t *testing.T) {
 	now := time.Date(2026, 10, 18, 21, 15, 0, 0, time.UTC)
 	c.now = func() time.Time { return now }
 	ev := func(name, extra string) {
-		if err := c.Handle([]byte(`{"session_id":"43e85d0e1234","cwd":"C:/w/2026-EAC-AirPurifier","hook_event_name":"` + name + `"` + extra + `}`)); err != nil {
+		if err := c.Handle([]byte(`{"session_id":"43e85d0e1234","cwd":"C:/w/demo-app","hook_event_name":"` + name + `"` + extra + `}`)); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(time.Second)
@@ -157,7 +157,7 @@ func TestClaudeCodeQuestions(t *testing.T) {
 	*snow = snow.Add(time.Minute)
 	now = *snow
 	for _, e := range []string{`"UserPromptSubmit"`, `"PreToolUse"` + wrapUp("可以核准嗎？"), `"Stop"`} {
-		if err := c2.Handle([]byte(`{"session_id":"43e85d0e1234","cwd":"C:/w/2026-EAC-AirPurifier","hook_event_name":` + e + `}`)); err != nil {
+		if err := c2.Handle([]byte(`{"session_id":"43e85d0e1234","cwd":"C:/w/demo-app","hook_event_name":` + e + `}`)); err != nil {
 			t.Fatal(err)
 		}
 		s.ApplyScan(c2.Items())

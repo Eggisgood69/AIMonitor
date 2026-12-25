@@ -30,11 +30,6 @@ func activePorts() map[string]bool {
 	return out
 }
 
-type portInfo struct {
-	Name string
-	VID  string // VID_303A = ESP32-C3 內建 USB
-}
-
 // 找出螢幕可能使用的 COM 埠
 func findDisplayPorts() []string {
 	var out []string

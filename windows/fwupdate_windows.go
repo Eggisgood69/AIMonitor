@@ -7,9 +7,10 @@ import (
 	"errors"
 	"net"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 //go:embed fw/aimon-c3.bin
@@ -24,21 +25,19 @@ var fwImages = map[string][]byte{
 	"s3a175": fwImageS3A175, // Waveshare ESP32-S3-Touch-AMOLED-1.75
 }
 
-//go:embed fw/version.txt
-var fwVersionRaw string
-
-func fwVersion() string { return strings.TrimSpace(fwVersionRaw) }
-
 var (
 	fwMu       sync.Mutex
 	fwRunning  bool
-	fwPort     string // 正在更新的埠：這個埠的一般連線要讓出來
+	fwPort     string // 正在更新的埠（設定視窗顯示用）
 	fwProgress int
 	fwMsg      string
 	fwErr      string
-	fwLast     serialStatus        // 這次更新的是哪塊螢幕：失敗後按「再試一次」要對同一塊（好幾塊時以前會自動挑，可能換成別塊）
+	fwLast     fwAttempt           // 這次更新的是哪塊螢幕（「再試一次」用）
 	fwMicOff   = map[string]bool{} // 更新中的螢幕（key）：麥克風先關掉
 	fwDoneAt   time.Time           // 上次更新完成：「更新完成」只顯示一下，之後設定視窗回到每塊螢幕的版本與按鈕
+
+	work   workGate  // 燒錄、程式更新、結束程式的互斥（fwgate.go）
+	fwHeld portHolds // 這些埠的一般連線要讓出來
 )
 
 func micHeldOff(key string) bool {
@@ -79,44 +78,72 @@ func micOffForUpdate(target serialStatus) (serialStatus, error) {
 	return target, errors.New("螢幕沒有從麥克風模式回來，請拔掉 USB 再插上後重試")
 }
 
-func fwPausedPort() string {
-	fwMu.Lock()
-	defer fwMu.Unlock()
-	return fwPort
-}
-
 // port 空白 = 自動選：唯一的螢幕，或第一個需要更新的螢幕
-func startFirmwareUpdate(port string) {
+func startFirmwareUpdate(port string) { runFirmwareUpdate(port, false) }
+
+// 「再試一次」：剛才失敗的那一塊
+func retryFirmwareUpdate() { runFirmwareUpdate("", true) }
+
+func runFirmwareUpdate(port string, retry bool) {
 	fwMu.Lock()
 	if fwRunning {
 		fwMu.Unlock()
 		return
 	}
-	fwRunning, fwProgress, fwMsg, fwErr, fwLast = true, 0, "準備中…", "", serialStatus{Port: port}
+	if !retry {
+		fwLast = fwAttempt{target: serialStatus{Port: port}}
+	}
+	if !work.begin(workFirmware) { // 程式正在換成新版：會被新版結束，不能開始燒錄
+		fwErr, fwMsg = "程式正在更新，請等更新完成後再試", ""
+		fwMu.Unlock()
+		return
+	}
+	fwRunning, fwProgress, fwMsg, fwErr, fwPort = true, 0, "準備中…", "", ""
 	fwMu.Unlock()
 	go func() {
-		err := doFirmwareUpdate(port)
+		flashing := createNamedEvent(flashingEventName) // 讓要取代這個程式的新版知道要等（installAndMaybeExit）
+		held := ""                                      // 這次更新保留的埠
+		err := doFirmwareUpdate(port, retry, func(p string) {
+			held = p
+			fwHeld.hold(p)
+			fwMu.Lock()
+			fwPort = p
+			fwMu.Unlock()
+		})
 		fwMu.Lock()
 		fwRunning = false
+		work.end(workFirmware)
 		if err != nil {
 			fwErr = err.Error()
 			fwMsg = ""
 			logf("firmware update failed: %v", err)
 		} else {
+			fwLast.erased = false
 			fwMsg = "更新完成，螢幕已重新開機"
 			fwProgress = 100
 			fwDoneAt = time.Now()
-			logf("firmware updated to %s on %s", fwVersion(), fwPort)
+			logf("firmware updated to %s on %s", fwVersion(), held)
 		}
 		fwMu.Unlock()
+		windows.CloseHandle(flashing)
+		if held == "" {
+			return
+		}
 		if err == nil {
 			// 螢幕重開機時 USB 會重新列舉好幾次：等它開機完成再連，免得連上又斷
 			time.Sleep(3 * time.Second)
 		}
-		fwMu.Lock()
-		fwPort = ""
-		fwMu.Unlock()
+		fwHeld.release(held)
 	}()
+}
+
+// 記下這次選的螢幕。上次擦到一半的那塊還沒救回來就不要蓋掉：重試選到的埠要等核對過晶片才算數（開始擦除時才更新）
+func rememberTarget(t serialStatus) {
+	fwMu.Lock()
+	if !fwLast.erased {
+		fwLast.target = t
+	}
+	fwMu.Unlock()
 }
 
 func setFw(p int, msg string) {
@@ -125,53 +152,37 @@ func setFw(p int, msg string) {
 	fwMu.Unlock()
 }
 
-// 選要更新的螢幕：電腦上可能有好幾個序列埠（其他 USB 裝置、好幾個螢幕），只用已經和螢幕連線、而且有回應的
-func pickFirmwareTarget(port string, scs []serialStatus) (serialStatus, error) {
-	var cand []serialStatus
-	for _, s := range scs {
-		// WiFi 連線要韌體 1.12.0 起（ota.go）；更舊的要插 USB 更新一次
-		if s.Verified && (!s.Net || s.OTA) && (port == "" || s.Port == port) {
-			cand = append(cand, s)
-		}
-	}
-	if len(cand) == 0 {
-		for _, s := range scs {
-			if s.Verified && s.Net && !s.OTA && (port == "" || s.Port == port) {
-				return serialStatus{}, errors.New("這塊螢幕的韌體還不能經 WiFi 更新，請插 USB 更新一次")
+// hold：選定要用的埠時呼叫，請那個埠的一般連線讓出來（更新完由呼叫的人放掉）
+func doFirmwareUpdate(port string, retry bool, hold func(string)) error {
+	fwMu.Lock()
+	last := fwLast
+	fwMu.Unlock()
+	var target serialStatus
+	var err error
+	if retry {
+		for i := 0; i < 10; i++ {
+			target, err = fwRetryTarget(last, screenList(), findDisplayPortInfos())
+			if err == nil || !last.erased {
+				break
 			}
+			time.Sleep(500 * time.Millisecond) // 沒有韌體的螢幕會一直重開，USB 可能剛好消失一下
 		}
-		if port != "" {
-			return serialStatus{}, errors.New(port + " 的螢幕目前沒有連線，請確認螢幕已連線後再試")
-		}
-		return serialStatus{}, errors.New("螢幕目前沒有連線，請確認 USB 已插上、螢幕已連線後再試")
+	} else {
+		target, err = pickFirmwareTarget(port, screenList())
 	}
-	for _, s := range cand {
-		if versionLess(s.FW, fwVersion()) {
-			return s, nil
-		}
-	}
-	if port == "" && len(cand) > 1 {
-		return serialStatus{}, errors.New("所有螢幕都已是最新版")
-	}
-	return cand[0], nil // 指定的螢幕：已是最新也重新寫入
-}
-
-func doFirmwareUpdate(port string) error {
-	target, err := pickFirmwareTarget(port, screenList())
 	if err != nil {
 		return err
 	}
-	fwMu.Lock()
-	fwLast = target
-	fwMu.Unlock()
+	rememberTarget(target)
 	if target.Net {
-		return wifiFirmwareUpdate(target)
+		return wifiFirmwareUpdate(target, hold)
 	}
 	if target.Mic {
 		defer setMicHeldOff(target.Key(), false) // 更新完螢幕重開，照設定再開麥克風
 		if target, err = micOffForUpdate(target); err != nil {
 			return err
 		}
+		rememberTarget(target)
 	}
 	img := fwImages[target.Board()]
 	if len(img) == 0 {
@@ -188,9 +199,7 @@ func doFirmwareUpdate(port string) error {
 		return errors.New("找不到 " + target.Port + "，請確認 USB 已插上")
 	}
 	// 請這個埠的一般連線讓出序列埠（其他螢幕照常顯示）
-	fwMu.Lock()
-	fwPort = pi.Name
-	fwMu.Unlock()
+	hold(pi.Name)
 	for i := 0; i < 30; i++ {
 		serMu.Lock()
 		_, c := screens[pi.Name]
@@ -214,13 +223,25 @@ func doFirmwareUpdate(port string) error {
 	}
 	defer sp.Close()
 	setFw(5, "進入燒錄模式…")
-	return FlashApp(sp, pi.VID == "VID_303A", img, func(done, total int) {
+	guard := FlashGuard{OnErase: func(mac string) {
+		if mac != "" && target.ID != "" && mac != target.ID {
+			logf("firmware update: chip MAC %s differs from the screen id %s", mac, target.ID)
+		}
+		fwMu.Lock()
+		fwLast = fwAttempt{target: target, erased: true, mac: mac, vid: pi.VID}
+		fwMu.Unlock()
+	}}
+	if last.erased { // 只有重試會是這樣（一般更新一開始就換成新的紀錄）：螢幕可能不會回 hello，擦除前核對是同一塊
+		guard.WantMAC = last.wantMAC()
+		logf("firmware update: retrying on %s, expecting chip %s", pi.Name, guard.WantMAC)
+	}
+	return FlashApp(sp, pi.VID == "VID_303A", img, guard, func(done, total int) {
 		setFw(5+done*93/total, "寫入中…")
 	}, logf)
 }
 
 // 經 WiFi 更新（ota.go）：請 WiFi 那條一般連線讓出來，另開一條連線送韌體
-func wifiFirmwareUpdate(target serialStatus) error {
+func wifiFirmwareUpdate(target serialStatus, hold func(string)) error {
 	img := fwImages[target.Board()]
 	if len(img) == 0 {
 		return errors.New("沒有這種螢幕（" + target.Board() + "）的韌體")
@@ -235,9 +256,7 @@ func wifiFirmwareUpdate(target serialStatus) error {
 	if wkey == "" || target.IP == "" {
 		return errors.New("找不到這塊螢幕的 WiFi 設定，請插 USB 更新")
 	}
-	fwMu.Lock()
-	fwPort = target.Port
-	fwMu.Unlock()
+	hold(target.Port)
 	for i := 0; i < 50; i++ {
 		serMu.Lock()
 		_, c := screens["wifi:"+key]
@@ -282,29 +301,23 @@ func wifiFirmwareUpdate(target serialStatus) error {
 	return err
 }
 
-// 「再試一次」要對哪個埠：同一塊螢幕現在的埠（重開後埠可能換了），沒連線就用原本的；空白 = 當時就是自動選、還沒選到
-func fwRetryPort(last serialStatus, scs []serialStatus) string {
-	for _, s := range scs {
-		if last.ID != "" && s.ID == last.ID && s.Verified {
-			return s.Port
-		}
-	}
-	return last.Port
-}
-
 func firmwareStatus() map[string]interface{} {
 	scs := screenList() // 要在 fwMu 之前（各有各的鎖）
 	fwMu.Lock()
 	defer fwMu.Unlock()
 	port := fwPort
+	errMsg := fwErr
 	if fwErr != "" && !fwRunning {
-		port = fwRetryPort(fwLast, scs)
+		port = fwRetryPort(fwLast.target, scs)
+		if fwLast.replaced(scs) {
+			errMsg = ""
+		}
 	}
 	msg := fwMsg
 	if !fwRunning && fwErr == "" && time.Since(fwDoneAt) > 15*time.Second { // 以前一直停在「更新完成」，要重開程式才看得到「重新寫入」
 		msg = ""
 	}
 	return map[string]interface{}{
-		"bundled": fwVersion(), "running": fwRunning, "port": port, "progress": fwProgress, "msg": msg, "err": fwErr,
+		"bundled": fwVersion(), "running": fwRunning, "port": port, "progress": fwProgress, "msg": msg, "err": errMsg,
 	}
 }

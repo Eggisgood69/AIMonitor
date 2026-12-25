@@ -26,8 +26,15 @@
 - 燒錄（flasher.go）：**不要送 FLASH_END(1)**，它會讓 ROM 直接跳進韌體、螢幕卡在全黑；
   寫完用 `rebootToApp`（先進燒錄模式再 RTS 重置）。Windows usbser.sys 只改 RTS 不會送出，
   `SetRTS` 之後要再設一次 DTR（esptool 同樣做法）。卡住的韌體單純 RTS 重置救不回來
-- 韌體更新失敗後「重試」要找同一塊螢幕現在的埠（`fwRetryPort`，螢幕重開後 COM 埠可能會變），不能改燒到另一塊。
-  用 hello 的 `id` 找；沒有 `id` 或找不到時會退回原本的埠，那個埠可能已經是別塊螢幕，要先確認
+- 韌體更新失敗後「再試一次」（指令 `fwretry`，fwtarget.go `fwRetryTarget`）要對同一塊螢幕，COM 埠可能會變，不能當成身分：
+  - 還會回 hello：用 `id` 找它現在的埠，走一般更新。還沒擦除就失敗、原本的埠換成別塊螢幕：不燒，設定視窗收掉錯誤
+  - 擦除後才失敗（例如 USB 被拔掉）：螢幕回不了 hello，1.19.9 前重試一定被「沒有連線」拒絕。現在允許沒回 hello 的埠（原本的埠；不在的話，同廠商 ID 剛好只有一個），
+    擦除前讀 eFuse 的晶片 MAC 核對（`FlashGuard`），跟上次擦除前讀到的不同就不動 Flash
+  - MAC 位址同 esptool（C3 0x60008844、S3 0x60007044，+4 是高 16 位元）；hello 的 `id` 直接印 `ESP.getEfuseMac()`，位元組順序跟一般 MAC 寫法相反
+  - 紀錄只在記憶體裡：失敗後把 AIMonitor 關掉就不能一鍵重試，要用完整韌體重新燒錄
+- 燒錄中不能更新或結束程式（fwgate.go `workGate`，1.19.9）：系統匣選項變灰、設定視窗說明原因；程式更新中也不開始燒錄。
+  從別處執行新版 exe（`AIMonitorQuit` 事件）時，舊版寫完才結束，新版看到 `AIMonitorFlashing` 事件會繼續等（最多 10 分鐘；1.19.8 以前的新版只等 10 秒）
+- 更新中的埠用計數保留（`portHolds`）：以前只記一個埠，第一塊完成後 3 秒內更新第二塊，第一塊的收尾會把第二塊的保留清掉，一般連線就去搶那個埠
 - AMOLED 經 WiFi 更新過後可能從 app1 開機：一鍵更新只寫 app0，所以要清 otadata，細節在 `wifi-ota.md`
 - 設定視窗的 `fwupdate:<埠>`（指定螢幕）也要先確認（以前只比對 `fwupdate`，一按就燒），確認框寫出是哪塊螢幕
 

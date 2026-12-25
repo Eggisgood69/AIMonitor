@@ -283,6 +283,59 @@ func mdnsLookup(name string, timeout time.Duration) string {
 	return ""
 }
 
+// ---------------- 試哪些位址 ----------------
+
+// 一次連線嘗試的結果
+type wifiResult int
+
+const (
+	wifiOK       wifiResult = iota // 連上了，而且是這塊螢幕（連線已經結束）
+	wifiStopped                    // 不用再連了（插上 USB、忘記 WiFi、要更新韌體）
+	wifiNotFound                   // 沒有一個位址連得上
+	wifiWrongIP                    // 有位址連得上但不接受金鑰，mDNS 也沒說那是這塊螢幕：可能是別的裝置拿走了舊 IP
+	wifiRejected                   // mDNS 說就是這塊螢幕，但它不接受金鑰
+)
+
+// 先試記下的 IP，不行再用名稱找。「不行」包含連得上但不接受金鑰：DHCP 可能把舊 IP 給了另一塊螢幕，
+// 它的 47323 也開著，只看 TCP 連不連得上的話永遠不會去找新的 IP。
+//
+//	lookup：用名稱找，回傳 mDNS 的回答與其他來源（路由器的 DNS，可能是舊的），沒找到是空的
+//	connect：連到一個位址直到斷線。reached = TCP 連得上；res = wifiOK / wifiStopped，其他都當作沒接受
+func wifiTry(ip string, lookup func() (string, []string), connect func(addr string) (reached bool, res wifiResult)) wifiResult {
+	tried := map[string]bool{"": true}
+	refused := map[string]bool{} // 連得上但不接受金鑰的位址
+	try := func(addr string) (wifiResult, bool) {
+		if tried[addr] {
+			return 0, false
+		}
+		tried[addr] = true
+		reached, res := connect(addr)
+		if reached && (res == wifiOK || res == wifiStopped) {
+			return res, true
+		}
+		refused[addr] = reached
+		return 0, false
+	}
+	if res, done := try(ip); done {
+		return res
+	}
+	mdns, others := lookup()
+	for _, a := range append([]string{mdns}, others...) {
+		if res, done := try(a); done {
+			return res
+		}
+	}
+	if refused[mdns] {
+		return wifiRejected
+	}
+	for _, r := range refused {
+		if r {
+			return wifiWrongIP
+		}
+	}
+	return wifiNotFound
+}
+
 // 送給螢幕的 {"wset":...}；不把 < > & 換成 <（螢幕上的 ArduinoJson 也看得懂，但沒必要）
 func wsetLine(ssid, pass, key string) []byte {
 	var buf bytes.Buffer

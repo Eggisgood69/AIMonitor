@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.6"
+const version = "1.19.9"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -201,8 +201,12 @@ func installAndMaybeExit() (welcome, updated bool) {
 		replacing = true
 		windows.CloseHandle(h)
 		signalNamed(quitEventName)
+		asked := time.Now()
 		for i := 0; i < 50; i++ {
 			time.Sleep(200 * time.Millisecond)
+			if namedEventExists(flashingEventName) && time.Since(asked) < 10*time.Minute {
+				i = 0 // 舊的正在更新螢幕韌體，寫完才會結束：不要等 10 秒就放棄
+			}
 			h, err = windows.CreateMutex(nil, false, name)
 			if err != windows.ERROR_ALREADY_EXISTS {
 				break
@@ -321,8 +325,25 @@ func autostartEnabled() bool {
 
 const showEventName = `Local\AIMonitorShow`
 const quitEventName = `Local\AIMonitorQuit`
+const flashingEventName = `Local\AIMonitorFlashing` // 存在 = 正在更新螢幕韌體，等它完成才會結束
 
 func signalShow() { signalNamed(showEventName) }
+
+func createNamedEvent(n string) windows.Handle {
+	name, _ := windows.UTF16PtrFromString(n)
+	h, _ := windows.CreateEvent(nil, 0, 0, name)
+	return h
+}
+
+func namedEventExists(n string) bool {
+	name, _ := windows.UTF16PtrFromString(n)
+	ev, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, name)
+	if err != nil {
+		return false
+	}
+	windows.CloseHandle(ev)
+	return true
+}
 
 func signalNamed(n string) {
 	name, _ := windows.UTF16PtrFromString(n)
@@ -388,43 +409,6 @@ func runMonitor(onScan func([]Item, string)) {
 
 // ---------------- USB 螢幕（可以同時接好幾個，每個埠一條連線，畫面同時送給所有螢幕）----------------
 
-type serialStatus struct {
-	Connected bool   `json:"connected"`
-	Port      string `json:"port"`
-	Verified  bool   `json:"verified"`
-	FW        string `json:"fw"`   // 螢幕回報的韌體版本（舊版不會回報）
-	HW        string `json:"hw"`   // 板子型號（韌體 1.9.0 起回報；沒有 = c3）
-	ID        string `json:"id"`   // 晶片 MAC（韌體 1.10.6 起回報），每塊螢幕的設定用它當 key
-	Mic       bool   `json:"mic"`  // AMOLED 正在當 USB 麥克風（這時的埠是麥克風模式的 COM 埠，跟平常不同）
-	MicX      bool   `json:"micx"` // 上次在麥克風模式下當機重開：這次開機螢幕不肯再進麥克風模式
-	AV        uint32 `json:"av"`   // AMOLED 上存的自訂動畫（CRC32，0 = 沒有）
-	Anim      bool   `json:"anim"` // 韌體支援自訂動畫（hello 有 av 欄位，1.13.0 起）：舊韌體沒有 av 也是 AV = 0，要分開記
-	RX        int    `json:"rx"`   // 從螢幕收到的位元組數（除錯用）
-	// WiFi（只有 AMOLED，wifi.go）
-	Net  bool       `json:"net"`            // 這條連線走 WiFi（不是 USB）；Port 是「WiFi <IP>」
-	IP   string     `json:"ip,omitempty"`   // WiFi 連線的對方 IP
-	WF   bool       `json:"wf"`             // 韌體支援 WiFi（hello 的 wf，1.11.0 起）
-	OTA  bool       `json:"ota"`            // 韌體可以經 WiFi 更新（hello 的 ota，1.12.0 起，ota.go）
-	WiFi *wifiState `json:"wifi,omitempty"` // 螢幕回報的 WiFi 狀態
-	Scan *wifiScan  `json:"scan,omitempty"` // 最近一次掃描
-}
-
-// 板子型號：舊韌體不回報，當作原本的 C3 螢幕
-func (s serialStatus) Board() string {
-	if s.HW == "" {
-		return "c3"
-	}
-	return s.HW
-}
-
-// 每塊螢幕設定的 key：有 id 用 id（換 USB 孔也認得），舊韌體用埠名稱
-func (s serialStatus) Key() string {
-	if s.ID != "" {
-		return s.ID
-	}
-	return s.Port
-}
-
 // 一個連線中的螢幕
 type screenConn struct {
 	stat serialStatus // 受 serMu 保護
@@ -487,7 +471,6 @@ func verifiedScreens() int {
 func serialLoop() {
 	for {
 		ports := findDisplayPorts()
-		paused := fwPausedPort()
 		haveScreen := verifiedScreens() > 0
 		var start []string
 		portMu.Lock()
@@ -506,7 +489,7 @@ func serialLoop() {
 			}
 		}
 		for _, p := range ports {
-			if p == paused || running[p] {
+			if running[p] || fwHeld.held(p) { // 正在更新韌體的埠不要碰
 				continue
 			}
 			// 其他 USB 裝置（例如 CH340 的別的板子）：有螢幕在用時不去打擾它
@@ -583,7 +566,7 @@ func serveScreen(sc *screenConn, sp screenLink, port string, multi bool, stop fu
 	lastHello := time.Now()
 	openedAt = time.Now()
 	for ok {
-		if fwPausedPort() == port {
+		if fwHeld.held(port) {
 			why = "paused for firmware update"
 			break
 		}
@@ -1156,6 +1139,8 @@ func onCmd(cmd string) string {
 		pollUsage()
 	case "fwupdate":
 		startFirmwareUpdate("")
+	case "fwretry":
+		retryFirmwareUpdate()
 	case "login:chatgpt":
 		showProvider("chatgpt")
 	case "login:gemini":
@@ -1289,8 +1274,9 @@ func onCmd(cmd string) string {
 	case "chatsync-on", "chatsync-off":
 		setChatSync(cmd == "chatsync-on")
 	case "quit":
-		removeIfAsked := false
-		_ = removeIfAsked
+		if !work.tryQuit() {
+			return "flashing" // 設定視窗會說明要等韌體更新完
+		}
 		wv.Dispatch(func() { trayRemove(); wv.Terminate() })
 	}
 	return "ok"
@@ -1341,6 +1327,9 @@ func main() {
 	go func() { // 新版要取代：結束自己
 		windows.WaitForSingleObject(quitEv, windows.INFINITE)
 		logf("quit requested by new version")
+		for !work.tryQuit() { // 燒錄中：寫完才結束，否則螢幕會停在寫到一半
+			time.Sleep(200 * time.Millisecond)
+		}
 		state.hist.Save()
 		os.Exit(0)
 	}()

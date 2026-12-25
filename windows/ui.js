@@ -271,7 +271,8 @@
     for (const b of document.querySelectorAll("[data-theme-set]")) b.onclick = () => setTheme(b.dataset.themeSet);
     document.getElementById("demo").onclick = () => window.aimonCmd("demo");
     document.getElementById("hide").onclick = () => window.aimonCmd("hide");
-    document.getElementById("quit").onclick = async () => { if (await ask("結束後螢幕會停止更新，確定要結束嗎？", "結束")) window.aimonCmd("quit"); };
+    document.getElementById("quit").onclick = async () => { if (await ask("結束後螢幕會停止更新，確定要結束嗎？", "結束") && await window.aimonCmd("quit") === "flashing")
+        ask("正在更新螢幕韌體，現在結束會讓螢幕停在寫到一半。請等更新完成後再結束。", "知道了"); };
     document.addEventListener("click", async (e) => {
       const b = e.target.closest("[data-cmd]");
       if (!b) return;
@@ -280,8 +281,8 @@
       if (c.startsWith("anim-del:") && !(await ask("要刪除這個動畫嗎？螢幕會改回 Clawd。", "刪除"))) return;
       if (c === "appupdate" && !(await ask("會下載新版、驗證後自動換掉目前的程式並重新開啟（設定會保留）。要開始嗎？", "更新"))) return;
       // 按鈕送的是 fwupdate:<埠>（指定哪塊螢幕），以前只比對 "fwupdate"，確認框不會出現、一按就開始燒
-      if (c === "fwupdate" || c.startsWith("fwupdate:")) {
-        const port = c.slice("fwupdate:".length), who = port ? `${scrNames[port] || "螢幕"}（${port}）` : "螢幕";
+      if (c === "fwupdate" || c === "fwretry" || c.startsWith("fwupdate:")) {
+        const port = c === "fwretry" ? b.dataset.port : c.slice("fwupdate:".length), who = port ? `${scrNames[port] || "螢幕"}（${port}）` : "螢幕";
         const viaWifi = port.startsWith("WiFi");
         if (!(await ask(`要更新${who}的韌體嗎？更新時螢幕會重新開機，大約 30 秒。過程中請不要拔掉${viaWifi ? "螢幕的電源" : " USB"}。`, "更新"))) return;
       }
@@ -467,7 +468,7 @@
     if (fw.running) {
       $("fw").innerHTML = `${fw.port ? fw.port + "：" : ""}${fw.msg || "更新中…"} ${fw.progress}%<div class="bar"><i style="width:${fw.progress}%;background:var(--blue)"></i></div><div class="hint">請不要拔掉${(fw.port || "").startsWith("WiFi") ? "螢幕的電源" : " USB"}</div>`;
     } else if (fw.err) {
-      $("fw").innerHTML = `<span class="bad">更新失敗：${H(fw.err)}</span><div class="btns" style="margin-top:8px"><button data-cmd="fwupdate${fw.port ? ":" + H(fw.port) : ""}">再試一次</button></div>`;
+      $("fw").innerHTML = `<span class="bad">更新失敗：${H(fw.err)}</span><div class="btns" style="margin-top:8px"><button data-cmd="fwretry" data-port="${H(fw.port || "")}">再試一次</button></div>`;
     } else if (fw.msg) {
       $("fw").innerHTML = `<span class="ok">${fw.msg}</span>`;
     } else if (!scr.length) {

@@ -43,7 +43,8 @@ windows/                   Go 程式（Windows only，WebView2）
   anim.go / anim_windows.go   自訂動畫：動畫庫（%LOCALAPPDATA%\AIMonitor\anims，<id>.raw + <id>.json）、ffmpeg 轉檔、選檔視窗、傳給螢幕（serveScreen 裡的 animMaybeUpload）
   wifi.go / wifiscreen_windows.go   螢幕的 WiFi：設定指令（wscan / wifi / wforget）、沒插 USB 時用 TCP 連到螢幕（跟 USB 共用 serveScreen）
   codex.go                 Codex 對話紀錄（~/.codex/sessions 的 rollout-*.jsonl）→ cx:<id> 項目，跟 ChatGPT App 畫面項目配對去重
-  orca.go / orca_windows.go   Orca（使用者主要在這裡跑 Claude Code / Codex，但不是每個人都用）：問它你正在看哪個工作區
+  orca.go / orca_windows.go   Orca（使用者主要在這裡跑 Claude Code / Codex，但不是每個人都用）：問它你正在看哪個工作區、裡面的 Google CLI（Antigravity / Gemini CLI）狀態
+  stall.go                 偵測程式（monitor.ps1）太久沒輸出就重開
   portrescue.go            哪些序列埠不碰、卡住時要不要自動重置（可跨平台測試）
   fileutil.go              `writeFileAtomic`（先寫暫存檔再改名），settings.json / stats.json 用
   reminder.go / notify_windows.go   額度重置提醒 + Windows Toast
@@ -81,7 +82,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.7、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.8、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -100,6 +101,7 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
   跟著你看的 AI 時用那家 AI 裡最需要注意的一項，不是畫面上那一項：以前 Codex 剛在背景完成、你在 Claude App 看著待機的對話、另一個 Claude Code 對話在跑時，主燈變成 Claude 待機、在跑的變小圓點（呼吸燈不亮，1.14.0 修）。
   可能同時看著兩家（Orca 工作區裡有 Claude Code 也有 Codex，都算正在看）：主燈已經是其中一家就不換，不是的話用這兩家裡最需要注意的一項；`lastView` 記螢幕顯示的那家。
   以前看到另一家就換過去、再被 `lastView` 換回待命的 Claude，背景有 Claude 在跑時主燈是待命（1.19.5 修）。
+  看著的兩家都待命時也留在上次那家（1.19.8；以前 Claude 的綠燈一熄，終端機裡沒跑過的 Codex 對話會把主畫面搶走）。
   大家都待命、你切到別的程式 / 網站時，主畫面留在你最後看的 AI（`State.lastView`）：以前同分時照名稱排，`app:chatgpt` 在 `app:claude` 前面，一點別的視窗就跳成 GPT（1.13.32 修）
 
 ## 改之前先讀（踩過的坑）

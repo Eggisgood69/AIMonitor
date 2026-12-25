@@ -40,6 +40,7 @@ type Extension struct {
 	tabs   map[int]*extTrack
 	lastAt time.Time
 	now    func() time.Time
+	away   bool // 前景確定不是瀏覽器：分頁說「正在看」也不算
 }
 
 func NewExtension() *Extension {
@@ -97,6 +98,19 @@ func (x *Extension) Handle(body []byte) error {
 	return nil
 }
 
+// 前景是這些程式時，一定沒在看瀏覽器的分頁。瀏覽器整個關掉時擴充功能來不及說「沒在看了」，
+// 最後一次回報要 3 分鐘才過期，這段時間主燈會一直跟著那個分頁的 AI。
+// 只列確定不是瀏覽器的：沒見過的程式可能是別的 Chromium 瀏覽器，照舊相信擴充功能
+var notBrowserProcs = map[string]bool{"claude": true, "chatgpt": true, "gemini": true, "orca": true, "explorer": true}
+
+// 偵測程式每次掃描回報前景視窗的行程名稱
+func (x *Extension) SetForeground(proc string) {
+	p := strings.ToLower(proc)
+	x.mu.Lock()
+	x.away = notBrowserProcs[p] || terminalProcs[p]
+	x.mu.Unlock()
+}
+
 // 有沒有在跟擴充功能連線（設定視窗顯示用）
 func (x *Extension) Status() (connected bool, tabs int, last time.Time) {
 	x.mu.Lock()
@@ -126,7 +140,7 @@ func (x *Extension) Items() []Item {
 			}
 		}
 		out = append(out, Item{
-			Key: fmt.Sprintf("ext:%s:%d", s.ai, id), AI: s.ai, Focused: s.active,
+			Key: fmt.Sprintf("ext:%s:%d", s.ai, id), AI: s.ai, Focused: s.active && !x.away,
 			Gen: s.gen, GenSince: s.genSince, Review: s.review, ReviewSince: s.reviewSince, FinishedAt: s.finishedAt,
 		})
 	}

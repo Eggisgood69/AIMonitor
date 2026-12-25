@@ -104,7 +104,8 @@ func TestOrcaFailure(t *testing.T) {
 		err error
 	}{{"", errors.New("exit status 1")}, {"私人內容 not json", nil}, {`{"ok":false,"error":"私人內容"}`, nil}, {`{"ok":true,"result":{"worktrees":[{"path":"C:/a"}]}}`, nil}} {
 		_, health, err := o.Apply("orca.exe", []byte(c.out), c.err)
-		if err == nil || strings.Contains(err.Error(), "私人") || health != (i == 0) || o.Viewing(`C:\proj\星凱`) {
+		// 指令沒回答（第一個）：剛才的結果幾秒內還算數，主燈才不會跳走又跳回來；有回答但格式不對就馬上不用
+		if err == nil || strings.Contains(err.Error(), "私人") || health != (i == 0) || o.Viewing(`C:\proj\星凱`) != (i == 0) {
 			t.Fatal(i, health, err)
 		}
 	}
@@ -209,5 +210,145 @@ func TestOrcaDoneLight(t *testing.T) {
 	step(9 * time.Second)
 	if l := s.Lights(); l != "" {
 		t.Fatal("切過去看了要熄：", l)
+	}
+}
+
+// 指令一直沒回答：之前的結果到期就不算，不會一直當作在看；也不會每秒重問
+func TestOrcaNoAnswerExpires(t *testing.T) {
+	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.Local)
+	o := NewOrcaView()
+	o.now = func() time.Time { return now }
+	o.SetForeground("orca.exe")
+	o.Poll(true, false)
+	o.Apply("orca.exe", []byte(orcaSample), nil)
+	asked := 0
+	for i := 0; i < 30; i++ {
+		now = now.Add(time.Second)
+		if o.Poll(true, false) != "" {
+			asked++
+			o.Apply("orca.exe", nil, errors.New("timeout"))
+		}
+		if o.Viewing(`C:\proj\星凱`) != (i < 9) {
+			t.Fatalf("第 %d 秒：Viewing=%v", i+1, o.Viewing(`C:\proj\星凱`))
+		}
+	}
+	if asked > 16 {
+		t.Fatalf("問太多次：%d", asked)
+	}
+}
+
+// Orca 裡的 Google CLI（欄位照 Orca 原始碼 RuntimeWorktreeAgentRow）
+func TestOrcaGoogleCLI(t *testing.T) {
+	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.Local)
+	clock := func() time.Time { return now }
+	o, s := NewOrcaView(), NewState()
+	o.now, s.now = clock, clock
+	rows := map[string]map[string]any{}
+	set := func(pane, typ, state string, extra map[string]any) {
+		m := map[string]any{"paneKey": pane, "agentType": typ, "state": state, "stateStartedAt": now.UnixMilli(), "updatedAt": now.UnixMilli(), "prompt": "私人內容"}
+		for k, v := range extra {
+			m[k] = v
+		}
+		rows[pane] = m
+	}
+	step := func(d time.Duration) string {
+		now = now.Add(d)
+		var list []any
+		for _, r := range rows {
+			list = append(list, r)
+		}
+		b, _ := json.Marshal(map[string]any{"ok": true, "result": map[string]any{"worktrees": []any{
+			map[string]any{"path": `C:\proj\a`, "isActive": true, "agents": list}}}})
+		if _, _, err := o.Apply("orca.exe", b, nil); err != nil {
+			t.Fatal(err)
+		}
+		s.ApplyScan(o.Items())
+		return s.Lights()
+	}
+	want := func(name, got, w string) {
+		t.Helper()
+		if got != w {
+			t.Fatalf("%s：應該是 %q，得到 %q", name, w, got)
+		}
+	}
+	// Orca 在背景。啟動前就做完的不亮；Claude / Codex 有自己的來源，不能重複
+	set("tab:aaaa1111", "antigravity", "done", nil)
+	set("tab:cccc1111", "claude", "working", nil)
+	set("tab:dddd1111", "codex", "working", nil)
+	want("舊的完成", step(time.Second), "")
+	set("tab:aaaa1111", "antigravity", "working", nil)
+	want("生成中", step(time.Second), "or:aaaa1111=working")
+	if f := s.BuildFrame(); f.AI != "gemini" || f.St != "working" || len(f.O) != 0 {
+		t.Fatalf("主燈：%+v", f)
+	}
+	set("tab:aaaa1111", "antigravity", "waiting", nil)
+	want("等你允許", step(time.Second), "or:aaaa1111=review")
+	set("tab:aaaa1111", "antigravity", "working", nil)
+	step(time.Second)
+	set("tab:aaaa1111", "antigravity", "done", nil)
+	want("背景完成", step(time.Second), "or:aaaa1111=done")
+	want("沒看就一直亮", step(time.Minute), "or:aaaa1111=done")
+	// 切到 Orca、那個工作區打開著：8 秒後熄
+	o.SetForeground("orca.exe")
+	want("看到了", step(time.Second), "or:aaaa1111=done*")
+	want("看過就熄", step(9*time.Second), "")
+	o.SetForeground("")
+	// 你中斷的不算完成；出錯亮紅燈；只剩背景指令在跑 = 回答完了
+	work := func() { set("tab:aaaa1111", "antigravity", "working", nil); step(time.Second) }
+	work()
+	set("tab:aaaa1111", "antigravity", "done", map[string]any{"interrupted": true})
+	want("中斷", step(time.Second), "")
+	work()
+	set("tab:aaaa1111", "antigravity", "done", map[string]any{"mainAgent": map[string]any{"state": "done", "outcome": "failure"}})
+	want("出錯", step(time.Second), "or:aaaa1111=error")
+	work()
+	set("tab:aaaa1111", "antigravity", "working", map[string]any{"workingMode": "monitoring"})
+	want("背景指令", step(time.Second), "or:aaaa1111=done")
+	s.Acknowledge()
+	// 太久沒更新、Orca 重開後讀回來的：不知道，不亮
+	set("tab:bbbb1111", "gemini", "working", map[string]any{"restoredUnconfirmed": true})
+	want("重開後讀回來的", step(time.Second), "")
+	set("tab:bbbb1111", "gemini", "working", nil)
+	want("Gemini CLI", step(time.Second), "or:bbbb1111=working")
+	want("半小時沒更新", step(31*time.Minute), "")
+	// 問不到太久：熄掉，但不能忘記它
+	set("tab:bbbb1111", "gemini", "working", nil)
+	step(time.Second)
+	now = now.Add(orcaGoogleFresh + time.Second)
+	s.ApplyScan(o.Items())
+	want("問不到", s.Lights(), "")
+	if len(o.Items()) != 2 {
+		t.Fatal("項目要留著（待命）")
+	}
+	if !o.Gone() || len(o.Items()) != 0 || o.Gone() {
+		t.Fatal("Orca 關掉：全部拿掉")
+	}
+	for _, d := range s.TakeFinished() {
+		if d.AI != "gemini" {
+			t.Fatal(d)
+		}
+	}
+}
+
+// 多久為了 Google CLI 問一次；agents 格式變了不影響「正在看哪個工作區」
+func TestOrcaGooglePoll(t *testing.T) {
+	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.Local)
+	o := NewOrcaView()
+	o.now = func() time.Time { return now }
+	if !o.PollGoogle() || o.PollGoogle() {
+		t.Fatal("第一次要問，還在問的時候不能再問")
+	}
+	o.Gone()
+	now = now.Add(orcaPollGoogle)
+	if o.PollGoogle() {
+		t.Fatal("背景、沒有在跑的：15 秒一次")
+	}
+	o.SetForeground("orca.exe")
+	if !o.PollGoogle() {
+		t.Fatal("前景：6 秒一次")
+	}
+	_, _, err := o.Apply("orca.exe", []byte(`{"ok":true,"result":{"worktrees":[{"path":"C:/a","isActive":true,"agents":{"new":"format"}}]}}`), nil)
+	if err != nil || !o.Viewing("C:/a") || len(o.Items()) != 0 {
+		t.Fatal(err)
 	}
 }

@@ -20,4 +20,4 @@
   完整頁面 90 秒沒讀到就回 idle 頁。實測私有記憶體 1113 → 460 MB。Claude 本來就停在 `/api/organizations`（JSON 頁）
 - （統計分頁「本週用量來源」（1.19.0）：claude.ai 用量回應的 `seven_day_breakdown.rows`（state.go `parseUsageSources`），長條用 `percent_of_limit` = 佔每週上限（加起來約等於本週用量，
   跟 claude.ai 用量頁「本週」展開的一樣，使用者要的），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
-- Claude 的 `resets_at` 是伺服器時鐘：用同一份回應的 Date 標頭換成電腦時鐘（`toLocalClock`，差 5 秒內不動，1.19.7），電腦時鐘快的時候額度才不會提早歸零
+- Claude 的 `resets_at` 是伺服器時鐘：用同一份回應的 Date 標頭換成電腦時鐘（`toLocalClock`，差 5 秒內不動，1.19.8），電腦時鐘快的時候額度才不會提早歸零

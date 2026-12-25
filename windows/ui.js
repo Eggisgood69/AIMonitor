@@ -24,7 +24,7 @@
         try { usage = JSON.parse(text); } catch (_) {}
         if (u.ok && usage && (usage.five_hour || usage.seven_day)) {
           window.__aimonOrg = o.uuid;   // 對話列表也用讀到額度的這個組織（多組織帳號取錯會拿到空列表）
-          await window.aimonUsage(JSON.stringify({ login: true, status: u.status, usage }));
+          await window.aimonUsage(JSON.stringify({ login: true, status: u.status, usage, now: u.headers.get("date") || "" }));
           return;
         }
         tried.push({ org: (o.name || "").slice(0, 40), caps: o.capabilities || [], status: u.status, body: text.slice(0, 300) });
@@ -75,7 +75,7 @@
   const logo = (ai) => { const id = "gmg" + ++logoN; return (LOGOS[ai] || "").replace(/gmg/g, id); };
   const ST = { idle: "待命", done: "完成", working: "生成中", review: "需審核", error: "錯誤" };
   const COL = { idle: "var(--mut)", done: "var(--grn)", working: "var(--grn)", review: "var(--yel)", error: "var(--red)" };
-  const SRC = { app: "桌面 App", web: "瀏覽器", ext: "網頁", cc: "Agent", cx: "Codex" };   // Claude Code 分不出是 App 的 Code 分頁還是終端機
+  const SRC = { app: "桌面 App", web: "瀏覽器", ext: "網頁", cc: "Agent", cx: "Codex", or: "Orca" };   // Claude Code 分不出是 App 的 Code 分頁還是終端機
 
   function build() {
     document.documentElement.innerHTML = `

@@ -570,3 +570,56 @@ func TestClaudeCodeBigToolResult(t *testing.T) {
 		t.Fatal("你已經允許了，黃燈要熄")
 	}
 }
+
+// 中斷後馬上再送一則：紀錄檔還沒寫入新訊息，最後一則是上一輪的中斷，不能把新的一輪熄掉；真的中斷這一輪還是要熄
+func TestClaudeCodeOldInterrupt(t *testing.T) {
+	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
+	tr := filepath.Join(t.TempDir(), "s.jsonl")
+	stop := func() {
+		f, _ := os.OpenFile(tr, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f.WriteString(`{"type":"user","timestamp":"` + now.Format(time.RFC3339Nano) + `","message":{"content":"[Request interrupted by user]"}}` + "\n")
+		f.Close()
+	}
+	c := NewClaudeCode()
+	c.now = func() time.Time { return now }
+	stop()
+	now = now.Add(time.Second)
+	b, _ := json.Marshal(map[string]string{"session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": "hi", "transcript_path": tr})
+	c.Handle(b)
+	for i := 0; i < 5; i++ {
+		if !c.Items()[0].Gen {
+			t.Fatal("舊的中斷把新的一輪熄掉了")
+		}
+		now = now.Add(3 * time.Second)
+	}
+	stop()
+	now = now.Add(3 * time.Second)
+	if c.Items()[0].Gen {
+		t.Fatal("這一輪被中斷了要熄")
+	}
+}
+
+// 在等你允許時，別的代理（子代理）還在用工具：黃燈要留著；問你的那個代理繼續了才熄
+func TestClaudeCodeReviewOtherAgent(t *testing.T) {
+	c := NewClaudeCode()
+	ev := func(name, agent string) bool {
+		b, _ := json.Marshal(map[string]string{"session_id": "s", "hook_event_name": name, "agent_id": agent, "tool_name": "Bash", "notification_type": "permission_prompt"})
+		c.Handle(b)
+		return c.Items()[0].Review
+	}
+	for _, asker := range []string{"", "sub1"} {
+		if !ev("PermissionRequest", asker) || !ev("Notification", "") || !ev("PostToolUse", "sub2") || !ev("PreToolUse", "sub2") {
+			t.Fatal("別的代理的事件不能熄掉黃燈")
+		}
+		if ev("PostToolUse", asker) {
+			t.Fatal("問你的那個代理繼續了要熄")
+		}
+	}
+	ev("PermissionRequest", "sub1")
+	if ev("Stop", "") {
+		t.Fatal("整輪結束一定要熄")
+	}
+	if !ccInstalledIn([]byte(ccURL)) || !strings.Contains(strings.Join(ccEvents, " "), "PostToolUseFailure") {
+		t.Fatal("要註冊工具失敗的事件")
+	}
+}

@@ -70,17 +70,17 @@ func TestWifiHelpers(t *testing.T) {
 	}
 }
 
-// 2026-11-11 實機抓到的螢幕回應（aimon-3f1fb8.local → 192.168.50.31），前面補上標頭：一個問題、一個回答
+// 2026-11-11 依實機回應的格式（名稱、位址是範例：aimon-d4e5f6.local → 192.168.1.23），前面補上標頭：一個問題、一個回答
 func TestMdnsParseA(t *testing.T) {
-	name := "aimon-3f1fb8.local"
+	name := "aimon-d4e5f6.local"
 	q := mdnsQuery(name)
 	if len(q) != 12+len(name)+2+4 || q[len(q)-2] != 0x80 {
 		t.Fatalf("mdnsQuery = %x", q)
 	}
-	body := "\x0caimon-3f1fb8\x05local\x00\x00\x01\x80\x01" + // 問題
-		"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x78\x00\x04\xc0\xa8\x32\x1f" // 回答（名稱壓縮指標指回問題）
+	body := "\x0caimon-d4e5f6\x05local\x00\x00\x01\x80\x01" + // 問題
+		"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x78\x00\x04\xc0\xa8\x01\x17" // 回答（名稱壓縮指標指回問題）
 	p := append([]byte{0, 0, 0x84, 0, 0, 1, 0, 1, 0, 0, 0, 0}, body...)
-	if ip := mdnsParseA(p, name); ip != "192.168.50.31" {
+	if ip := mdnsParseA(p, name); ip != "192.168.1.23" {
 		t.Fatalf("mdnsParseA = %q", ip)
 	}
 	if ip := mdnsParseA(p, "aimon-000000.local"); ip != "" {

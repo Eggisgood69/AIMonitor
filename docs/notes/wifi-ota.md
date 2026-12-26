@@ -2,7 +2,7 @@
 
 改 `wifi.h`、`wifi.go`、`wifiscreen_windows.go`、`ota.go` 前先讀。
 
-- AMOLED 的 WiFi（2026-11-11，wifi.h / wifi.go / wifiscreen_windows.go）：使用者要「不用一直插著電腦」，只做 AMOLED（C3 單核心、記憶體少）。
+- AMOLED 的 WiFi（2026-11-11，wifi.h / wifi.go / wifiscreen_windows.go）：不用一直插著電腦；只做 AMOLED（C3 單核心、記憶體少）。
   設定走 USB（設定視窗 WiFi 分頁：螢幕掃描、選 SSID、輸入密碼）；密碼只存在螢幕 NVS，電腦只存配對金鑰 `wkey`、最後回報的 IP `wip`、`wssid`（settings.json screens.<id>）。
   電腦端每 3 秒看設定過 WiFi、沒插 USB 的螢幕：先連記下的 IP，不行用 mDNS 名稱：**自己送查詢**（wifi.go `mdnsLookup`，QU 單播回應）——Windows 內建解析實測找不到（螢幕有回答，Resolve-DnsName / GetAddrInfo 都說不存在）；連不上 10 → 80 秒退避。
   WiFi 不能當麥克風：USB 麥克風是 USB 音訊裝置，經 WiFi 要在 Windows 裝虛擬音訊驅動程式才會多一支麥克風（沒做）。
@@ -27,4 +27,4 @@
     第一次回 hello 之後才 `otaConfirm`（WiFi 要先過配對金鑰）；確認前重開 → bootloader 開回舊版；開機 2 分鐘還沒確認 → `esp_ota_mark_app_invalid_rollback_and_reboot`。
     hello 的 `app`（從 app0 / app1 開機）、`pv`（還沒確認；回 hello 之後才確認，所以第一次回的是 1），電腦端紀錄寫成「app1 pending」。
     2026-11-12 實測（AIMonitor 關掉、用腳本走同一個協定，esptool 的 RTS 重置當作當機 / 斷電）：正常更新 → 第一次 hello pv=1、之後 0，重置後還是新版；
-    更新後 2 分鐘沒電腦 → 自己退回另一區；傳到 50% 重置 → 舊版照常開機；更新完、確認前重置 → 開回舊版。真的拔電源也測過：慢慢送（40 秒），傳到約 40% 時使用者拔掉 USB、插回 → app1、1.12.1、沒有 pending
+    更新後 2 分鐘沒電腦 → 自己退回另一區；傳到 50% 重置 → 舊版照常開機；更新完、確認前重置 → 開回舊版。真的拔電源也測過：慢慢送（40 秒），傳到約 40% 時拔掉 USB、插回 → app1、1.12.1、沒有 pending

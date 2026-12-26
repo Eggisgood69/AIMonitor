@@ -11,9 +11,10 @@ enclosure/lcd128/reference/
 # 電腦端執行檔只放在 GitHub Release（./build.ps1 -Release 從乾淨的程式碼重新編），不進版控，避免 repo 每版多 10 MB
 windows/AIMonitor.exe
 
-# 共同規則只有一份 AGENTS.md。Codex App 匯入 Claude 設定時會自動產生 .agents/（.claude/skills 的複本，會越來越舊），不要
+# 個人的工作規則、AI 工具的本機設定與技能：只留在自己電腦。
+# （.claude/settings.local.json 按「Yes, and don't ask again」會把整行指令存進來，指令裡有 token 時會變成明文；
+#   .agents/ 是 Codex App 匯入 Claude 設定時自動產生的複本，會越來越舊，不要）
+AGENTS.local.md
+CLAUDE.local.md
+.claude/
 .agents/
-
-# Claude Code 的本機設定：按「Yes, and don't ask again」會把整行指令存進來，指令裡有 token 時會變成明文，不能推上公開 repo
-.claude/settings.local.json
-.claude/worktrees/

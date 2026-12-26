@@ -4,7 +4,7 @@
 
 - 重置提醒（reminder.go `ResetWatcher`）：用量到門檻的時窗在重置前 5 分鐘、重置當下各提醒一次（螢幕最下面黃字「5H RESETS IN 5M」）。**時窗換了（重置時間差 2 分鐘以上，例如用了重置券）就把舊的作廢，不管新時窗用量多少**：以前只在用量超過門檻時才看，用券後新時窗用量低就跳過，照舊時窗的時間跳出「5H RESETS IN 2M」（1.17.3）
 - ChatGPT 的用量其實是 Codex 的額度（wham/usage），ChatGPT 聊天也有上限，但 OpenAI 不公開剩餘量。
-  重置時間用 `reset_after_seconds` + 電腦現在的時間（chatgpt.go `reset`，1.19.3），不用 `reset_at`：使用者的電腦時鐘比伺服器快約 2 分 20 秒（2026-12-19 實測），
+  重置時間用 `reset_after_seconds` + 電腦現在的時間（chatgpt.go `reset`，1.19.3），不用 `reset_at`：實測有電腦時鐘比伺服器快約 2 分 20 秒（2026-12-19 實測），
   state.go 用電腦時鐘判斷「已過重置時間」就把額度歸零，以前伺服器還沒重置、ChatGPT 還寫 48% 時螢幕已經是 0%。因此每次讀到的重置時間會差一兩秒，`logQuotaChange` 差 1 分鐘內當作沒變。
   Claude 的 `resets_at` 只有絕對時間，同樣會提早歸零（沒改）
 - Claude 額度讀到 429 / 5xx 是伺服器暫時沒回應，不是沒登入（只有 401 / 403 才算）：以前會跳成要你重新登入
@@ -19,8 +19,8 @@
   （同網站的小頁面，providers.js 一樣會注入、帶 cookie 打 API），讀不到才開一次完整頁面（30 分鐘最多一次）；Gemini 讀的時候才開 `/usage`，讀完換 `about:blank`。
   完整頁面 90 秒沒讀到就回 idle 頁。實測私有記憶體 1113 → 460 MB。Claude 本來就停在 `/api/organizations`（JSON 頁）
 - （統計分頁「本週用量來源」（1.19.0）：claude.ai 用量回應的 `seven_day_breakdown.rows`（state.go `parseUsageSources`），長條用 `percent_of_limit` = 佔每週上限（加起來約等於本週用量，
-  跟 claude.ai 用量頁「本週」展開的一樣，使用者要的），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
-- **Antigravity CLI（agy）的額度跟 Gemini 網頁是兩份**（1.19.10，agy.go）：2026-12-26 實測網頁本週 0%、agy 4.5%，重置時間也不同。用官方指令 `agy usage --json`（v1.5.22 起，約 1.5 秒、不用掉額度、會即時更新），
+  跟 claude.ai 用量頁「本週」展開的一樣），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
+- **Antigravity CLI（agy）的額度跟 Gemini 網頁是兩份**（1.19.10，agy.go）：2026-12-26 實測兩邊的用量和重置時間都不同。用官方指令 `agy usage --json`（v1.5.22 起，約 1.5 秒、不用掉額度、會即時更新），
   `remaining_fraction` 是「還剩多少」。免費方案只有每週，沒有 5 小時：只送 `pw`，螢幕改用每週的當主要數字（韌體 1.13.1，見 `display.md` 的 `longQuotaOnly`）。
   不加 `--log-file NUL` 的話，每讀一次就在 `~/.gemini/antigravity-cli/log` 多一個檔案。AIMonitor 執行之後才裝的 agy 不在行程的 PATH 裡 → 再看登錄檔的使用者 PATH（`agyPath`）。
   哪個項目看哪一份：`Item.quota`（`quotaKey`）；沒讀到過就「--」，不拿網頁那份代替；讀失敗時跟其他家一樣，上次的數字留到 `quotaFresh`（15 分鐘）。只有主畫面是它時才每 5 分鐘讀，做完一輪再讀一次。

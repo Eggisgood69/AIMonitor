@@ -14,7 +14,7 @@
 | `aimon/anim.h` | AMOLED 的自訂動畫（取代主畫面的 Clawd；FFat 存檔、PSRAM 播放、收電腦傳來的原始畫格） |
 | `aimon/wifi.h` | AMOLED 的 WiFi（掃描、連線、TCP 47323 + 配對金鑰、mDNS aimon-<id 後 6 碼>.local）；1.28 吋不做 |
 | `tools/mic-off.ps1` | 燒錄前讓麥克風模式的 AMOLED 重開回 hwcdc，輸出新的 COM 埠 |
-| `aimon/logos.h` | 三家官方 LOGO 的小圖（今日統計頁）與大圖（主畫面取代 AI 名稱，AMOLED 的 Claude 仍是 Clawd），由 firmware/tools/logogen.py 從 windows/ui.js 的 LOGOS 產生（需要 pip install resvg-py pillow）；使用者要官方 LOGO，不要自己畫 |
+| `aimon/logos.h` | 三家官方 LOGO 的小圖（今日統計頁）與大圖（主畫面取代 AI 名稱，AMOLED 的 Claude 仍是 Clawd），由 firmware/tools/logogen.py 從 windows/ui.js 的 LOGOS 產生（需要 pip install resvg-py pillow）；用官方 LOGO，不要自己畫 |
 | `preview/` | 把 ui.h 渲染成 README 的預覽圖片：build-preview.ps1（zig 編譯，win/ 是不需要 SDL 的平台替身，compose/ 合成圖片）→ docs/images/（用 AMOLED 466 的畫面、透明背景加機身邊框；狀態圖用 Claude，ais.png 是三家 AI 各一張） |
 | `tools/fontgen.py` / `tools/logogen.py` | 產生 `aimon/fonts.h`、`fonts466.h` / `aimon/logos.h`；要改字型或 LOGO 改這裡，不要直接改產生的檔案 |
 | `aimon-usb-esp32c3.bin` / `aimon-usb-esp32s3-amoled175.bin` | 完整韌體（第一次燒錄用，隨 Release 發佈），`build.ps1` 產生 |

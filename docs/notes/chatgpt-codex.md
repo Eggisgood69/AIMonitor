@@ -40,7 +40,7 @@
   紀錄檔被 Codex 開著，PowerShell 的 `[IO.File]::ReadLines` 會說被占用，Go 的 os.Open / Get-Content 可以讀
   1.19.4：
   (1) **定時任務**：`task_started` 的 `turn_attribution.turn_trigger` 是誰開始這一輪（`composer` = 你送的、`automation_heartbeat_scheduled` = 定時、`remote_ios` = 手機）。
-  `automation` 開頭的那一輪不亮燈、不算統計，只有等你核准時亮黃燈（使用者要的；有一個對話每 15 分鐘跑一次，佔了一天 48 次完成裡的 34 次）。看的是輪次不是對話（`cxThread.auto`）：
+  `automation` 開頭的那一輪不亮燈、不算統計，只有等你核准時亮黃燈（定時任務跑得勤時會佔掉統計的大部分）。看的是輪次不是對話（`cxThread.auto`）：
   同一個對話你自己送的照常亮，還沒看的完成也不會被定時的那輪熄掉。配對照樣要做，只是不送出：直接丟掉 cx 項目的話，畫面側邊欄的「處理中」會接手亮燈。
   (2) **匯入的舊對話**：Codex App 會把別處的對話搬進來（`turn_id` = `external-import-turn-N`），事件時間是匯入那一刻、輪次是以前的 → 整個略過。1.19.2 的 `finLive` 看事件時間，把它們當成剛完成（一次亮 5 顆）。
   (3) `Desktop` 只認 `codex…desktop`：Orca 開的 Codex 是 `orca_desktop`，以前含 desktop 就算、被拿去跟 ChatGPT 的畫面配對。Codex CLI 現在跟 Claude Code 一樣，終端機在前景就算正在看。

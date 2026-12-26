@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.9"
+const version = "1.19.12"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -978,7 +978,7 @@ func pushFrame(force bool) {
 	}
 	f.Led = settings.Led
 	settingsMu.Unlock()
-	f.Note, f.NK = currentNote(f.AI)
+	f.Note, f.NK = currentNote(f.quota)
 	if stats != nil {
 		f.D = stats.Today()
 	}
@@ -1421,6 +1421,7 @@ func main() {
 	// ChatGPT / Gemini 的背景視窗（登入後讀取用量）
 	createProviders()
 	go providerLoop()
+	go agyLoop()
 	trayInit()
 	registerToastApp()
 	go reminderLoop()

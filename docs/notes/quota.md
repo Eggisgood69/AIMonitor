@@ -20,4 +20,10 @@
   完整頁面 90 秒沒讀到就回 idle 頁。實測私有記憶體 1113 → 460 MB。Claude 本來就停在 `/api/organizations`（JSON 頁）
 - （統計分頁「本週用量來源」（1.19.0）：claude.ai 用量回應的 `seven_day_breakdown.rows`（state.go `parseUsageSources`），長條用 `percent_of_limit` = 佔每週上限（加起來約等於本週用量，
   跟 claude.ai 用量頁「本週」展開的一樣，使用者要的），`percent` = 佔本週已用量（加起來 100，只放提示文字）；只在記憶體，讀不到或全是 0 時整張卡片不顯示。只有 Claude 有這種資料）
+- **Antigravity CLI（agy）的額度跟 Gemini 網頁是兩份**（1.19.10，agy.go）：2026-12-26 實測網頁本週 0%、agy 4.5%，重置時間也不同。用官方指令 `agy usage --json`（v1.5.22 起，約 1.5 秒、不用掉額度、會即時更新），
+  `remaining_fraction` 是「還剩多少」。免費方案只有每週，沒有 5 小時：只送 `pw`，螢幕改用每週的當主要數字（韌體 1.13.1，見 `display.md` 的 `longQuotaOnly`）。
+  不加 `--log-file NUL` 的話，每讀一次就在 `~/.gemini/antigravity-cli/log` 多一個檔案。AIMonitor 執行之後才裝的 agy 不在行程的 PATH 裡 → 再看登錄檔的使用者 PATH（`agyPath`）。
+  哪個項目看哪一份：`Item.quota`（`quotaKey`）；沒讀到過就「--」，不拿網頁那份代替；讀失敗時跟其他家一樣，上次的數字留到 `quotaFresh`（15 分鐘）。只有主畫面是它時才每 5 分鐘讀，做完一輪再讀一次。
+  待命時主畫面留在原本那一項（`idleItem`）：Gemini 桌面程式也開著時，以前會挑到那一項，數字就變成另一份。
+  測試指令時小心：`agy` 後面不是子指令的話會當成提問、用掉額度
 - Claude 的 `resets_at` 是伺服器時鐘：用同一份回應的 Date 標頭換成電腦時鐘（`toLocalClock`，差 5 秒內不動，1.19.8），電腦時鐘快的時候額度才不會提早歸零

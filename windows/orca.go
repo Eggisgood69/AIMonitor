@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	orcaPollLit  = 3 * time.Second // 有完成 / 錯誤 / 需審核亮著（切過去看了要快點熄）時多久問一次（一次約 0.5 秒）
-	orcaPollBusy = 6 * time.Second // 只有生成中的時候
-	orcaFresh    = 9 * time.Second // 問到的結果多久內算數
+	orcaPollLit  = 3 * time.Second  // 有完成 / 錯誤 / 需審核亮著（切過去看了要快點熄）時多久問一次（一次約 0.5 秒）
+	orcaPollBusy = 6 * time.Second  // 只有生成中的時候
+	orcaPollIdle = 15 * time.Second // 都待命的時候
+	orcaFresh    = 9 * time.Second  // 問到的結果多久內算數
 	// Orca 裡的 Google CLI（Antigravity / Gemini CLI，見 orcaAgent）：電腦上有裝才問
 	orcaPollGoogle  = 6 * time.Second  // 有在跑的，或 Orca 在前景
 	orcaPollBack    = 15 * time.Second // Orca 在背景、沒有在跑的
@@ -35,9 +36,10 @@ type orcaTree struct {
 
 // Orca 裡的一個 Google CLI。Claude Code / Codex 有自己的來源（hooks、對話紀錄），Google 的 CLI 沒有，
 // 但 Orca 自己掛了它們的 hooks，`worktree ps` 每個工作區的 agents 就有狀態，不用另外改使用者的設定。
-// 欄位照 Orca 原始碼（stablyai/orca 的 runtime-worktree-contracts.ts），2026-12-25 查的；還沒用實機輸出對過
+// 欄位照 Orca 原始碼（stablyai/orca 的 runtime-worktree-contracts.ts）；Antigravity 2026-12-26 實機對過（Orca 1.4.318、agy 1.6.4）
 type orcaAgent struct {
 	pane, path, label string
+	quota             string // 額度看哪一份（Item.quota）
 	state             string // working / blocked / waiting / done
 	since             int64  // 這個狀態從什麼時候開始（ms）
 	ended             bool   // done 而且是正常做完（不是你中斷、不是不明原因結束）
@@ -48,7 +50,8 @@ type orcaRun struct {
 	orcaAgent
 	gen, review                       bool
 	genSince, reviewSince, finishedAt int64
-	bad                               bool // 上一輪是出錯結束
+	bad                               bool  // 上一輪是出錯結束
+	usedAt                            int64 // 最近一次狀態改變的時間（第一次看到時就換成本機時鐘，之後不變）
 }
 
 type OrcaView struct {
@@ -88,6 +91,19 @@ func (o *OrcaView) SetForeground(cli string) {
 		o.trees, o.asked = nil, time.Time{} // 剛切過來：之前問到的可能已經不是現在打開的那個，馬上再問
 	}
 	o.cli = cli
+}
+
+// 沒有燈亮著時要不要也問一次：剛切過來馬上問，之後隔一陣子問一次（在 Orca 裡換工作區、上次問失敗）。
+// 不問的話大家都待命時，主畫面會停在你剛才在別處看的那家（例如 ChatGPT 網頁）
+// others = 別家的燈亮著（例如背景的 Gemini 網頁）：要在上次問到的過期（orcaFresh）之前再問，不然主畫面會跳過去又跳回來
+func (o *OrcaView) IdleDue(others bool) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	every := orcaPollIdle
+	if others {
+		every = orcaPollBusy
+	}
+	return o.cli != "" && o.now().Sub(o.asked) >= every
 }
 
 // 現在要不要問一次，要的話回傳指令位置（問完一定要呼叫 Apply）。lit = 有完成 / 需審核等著你看，busy = 有在生成的
@@ -177,7 +193,8 @@ func (o *OrcaView) runsLocked(agents []orcaAgent) (changed bool) {
 	next := map[string]*orcaRun{}
 	for _, a := range agents {
 		r := o.runs[a.pane]
-		if r == nil {
+		first := r == nil
+		if first {
 			r = &orcaRun{}
 			changed = true
 		}
@@ -185,6 +202,11 @@ func (o *OrcaView) runsLocked(agents []orcaAgent) (changed bool) {
 		at := a.since
 		if at > ms || at <= 0 {
 			at = ms
+		}
+		if first && a.since <= 0 && a.state == "done" {
+			// 早就做完、沒說什麼時候：不知道多久以前，不能當成剛用過
+		} else if first || a.since != r.since || a.state != r.state {
+			r.usedAt = at
 		}
 		wasGen, wasReview := r.gen, r.review
 		r.orcaAgent = a
@@ -226,7 +248,7 @@ func (o *OrcaView) Items() []Item {
 		it := Item{
 			Key: "or:" + cxShort(r.pane), AI: "gemini", Focused: o.viewingLocked(r.path),
 			Gen: known && r.gen, GenSince: r.genSince, Review: known && r.review, ReviewSince: r.reviewSince, FinishedAt: r.finishedAt,
-			Failed: r.bad, Buttons: []string{label},
+			Failed: r.bad, Buttons: []string{label}, quota: r.quota, usedAt: r.usedAt,
 		}
 		if r.bad {
 			it.Msg = "FAILED"
@@ -339,6 +361,9 @@ func orcaAgents(raw json.RawMessage, path string, now time.Time) []orcaAgent {
 			continue
 		}
 		a := orcaAgent{pane: r.Pane, path: path, label: label, state: r.State, since: int64(r.Since)}
+		if r.Type == "antigravity" {
+			a.quota = quotaAgy // Gemini CLI 用的不是 agy 那份，照舊
+		}
 		if r.Mode == "monitoring" {
 			a.state = "done" // 回答完了，只剩它開的背景指令（例如開發伺服器）還在跑：不是在生成
 		}

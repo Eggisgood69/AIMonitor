@@ -42,11 +42,17 @@ func TestOrcaViewing(t *testing.T) {
 	if o.Poll(false, false) != "" {
 		t.Fatal("沒有燈亮著就不用問")
 	}
+	if !o.IdleDue(false) {
+		t.Fatal("剛切過來還沒問過：都待命也要問一次，主畫面才知道要跟哪一家")
+	}
 	if o.Poll(false, true) != "orca.exe" {
 		t.Fatal("剛切過來要馬上問")
 	}
 	if o.Poll(true, true) != "" {
 		t.Fatal("還在問的時候不能再問一次")
+	}
+	if o.IdleDue(false) {
+		t.Fatal("都待命時不用一直問")
 	}
 	if changed, health, err := o.Apply("orca.exe", []byte(orcaSample), nil); !changed || health || err != nil {
 		t.Fatal(changed, health, err)
@@ -67,6 +73,18 @@ func TestOrcaViewing(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	if o.Poll(false, true) != "" || o.Poll(true, false) == "" {
 		t.Fatal("有綠燈等著看時 3 秒問一次，只有生成中時 6 秒")
+	}
+	// 都待命：隔一陣子問一次就好（在 Orca 裡換工作區、上次問失敗都靠這個）
+	now = now.Add(orcaPollIdle - time.Second)
+	if o.IdleDue(false) {
+		t.Fatal("太快了")
+	}
+	if !o.IdleDue(true) || orcaPollBusy >= orcaFresh {
+		t.Fatal("別家的燈亮著時，要在上次的結果過期前再問，不然主畫面會跳過去又跳回來")
+	}
+	now = now.Add(time.Second)
+	if !o.IdleDue(false) {
+		t.Fatal("要再問一次")
 	}
 	// 工作區一個包一個：算最裡面那個
 	o.Apply("orca.exe", orcaActivate("C:/proj/AIMonitor"), nil)
@@ -350,5 +368,215 @@ func TestOrcaGooglePoll(t *testing.T) {
 	_, _, err := o.Apply("orca.exe", []byte(`{"ok":true,"result":{"worktrees":[{"path":"C:/a","isActive":true,"agents":{"new":"format"}}]}}`), nil)
 	if err != nil || !o.Viewing("C:/a") || len(o.Items()) != 0 {
 		t.Fatal(err)
+	}
+}
+
+// 在 Orca 裡按停止：Orca 會直接結束那個對話（SessionEnd），再送訊息時用同一個 id 續聊（2026-12-26 實機紀錄）。
+// 同一個工作區有閒置的 Codex 時，主畫面不能跳過去再跳回來
+func TestOrcaStopKeepsClaude(t *testing.T) {
+	for _, seen := range []bool{false, true} { // seen：SessionEnd 之前先從紀錄檔看到「中斷」了
+		now := time.Date(2026, 12, 26, 13, 23, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		c, s := NewClaudeCode(), NewState()
+		c.now, s.now = clock, clock
+		c.viewing = func(string) bool { return true }
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		cx := Item{Key: "cx:a", AI: "chatgpt", Focused: true} // 你在同一個工作區開過、沒跑完過的 Codex
+		ev := func(name string) {
+			b, _ := json.Marshal(map[string]string{"session_id": "s1", "hook_event_name": name, "prompt": "hi", "cwd": `C:\proj\x`, "transcript_path": tr, "reason": "other"})
+			if err := c.Handle(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		step := func(d time.Duration, want string) {
+			t.Helper()
+			now = now.Add(d)
+			s.ApplyScan(append(c.Items(), cx))
+			if f := s.BuildFrame(); f.AI+" "+f.St != want {
+				t.Fatalf("seen=%v：應該是 %s，得到 %s %s", seen, want, f.AI, f.St)
+			}
+		}
+		ev("UserPromptSubmit")
+		step(time.Second, "claude working")
+		line := `{"type":"user","entrypoint":"orca","message":{"content":"hi"}}`
+		if seen {
+			line = `{"type":"user","entrypoint":"orca","timestamp":"` + now.Add(time.Second).Format(time.RFC3339Nano) + `","message":{"content":"[Request interrupted by user]"}}`
+		}
+		os.WriteFile(tr, []byte(line+"\n"), 0o644)
+		if seen {
+			step(3*time.Second, "claude idle")
+		}
+		ev("SessionEnd")
+		for i := 0; i < 60; i++ {
+			step(time.Second, "claude idle")
+		}
+		if len(s.TakeFinished()) != 0 {
+			t.Fatal("你自己停的不算完成")
+		}
+		ev("UserPromptSubmit")
+		step(0, "claude working")
+		os.WriteFile(tr, []byte(`{"type":"user","entrypoint":"orca","message":{"content":"再寫一次"}}`+"\n"), 0o644)
+		step(2*time.Second, "claude working")
+		ev("Stop")
+		step(time.Second, "claude done")
+		if d := s.TakeFinished(); len(d) != 1 || d[0].Dur != 3*time.Second {
+			t.Fatal("統計只算這一輪，不含停掉的那一輪：", d)
+		}
+		ev("SessionEnd") // 做完之後馬上關掉的對話照舊拿掉（seen：停止是上一輪的事，不能算到這一輪）
+		if it := c.Items(); len(it) != 1 || !it[0].quiet || it[0].FinishedAt != 0 {
+			t.Fatal("結束的對話不能再亮燈，只記得你在這裡用過 Claude：", it)
+		}
+	}
+}
+
+// 只有「在 Orca 裡停止」留著；其他的 SessionEnd 照舊馬上拿掉
+func TestSessionEndRemoves(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, reason string
+		ask, keep, quiet   bool // quiet：拿掉，只記得這裡用過 Claude（不亮燈、不列在清單）
+	}{
+		{"Orca 按停止", "orca", "other", false, true, false},
+		{"Orca 裡 /clear", "orca", "clear", false, false, false},
+		{"終端機生成中直接關掉", "cli", "other", false, false, false},
+		{"Claude App", "claude-desktop", "other", false, false, false},
+		{"不知道在哪裡跑", "", "", false, false, false},
+		{"問完問題、對話被收掉", "orca", "other", true, false, true},
+	} {
+		c := NewClaudeCode()
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		os.WriteFile(tr, []byte(`{"type":"user","entrypoint":"`+tc.host+`","message":{"content":"hi"}}`+"\n"), 0o644)
+		ev := func(m map[string]any) {
+			m["session_id"], m["cwd"], m["transcript_path"] = "s1", `C:\proj\x`, tr
+			b, _ := json.Marshal(m)
+			if err := c.Handle(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ev(map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "hi"})
+		if tc.ask {
+			ev(map[string]any{"hook_event_name": "PreToolUse", "tool_name": "mcp__x__wrap_up", "tool_input": map[string]string{"ask": "要嗎？"}})
+			ev(map[string]any{"hook_event_name": "Stop"})
+			if !c.Items()[0].Review {
+				t.Fatal("等你回答")
+			}
+		}
+		ev(map[string]any{"hook_event_name": "SessionEnd", "reason": tc.reason})
+		if it := c.Items(); (len(it) == 1) != (tc.keep || tc.quiet) || len(it) == 1 && (it[0].quiet != tc.quiet || it[0].Gen || it[0].Review || it[0].FinishedAt != 0) {
+			t.Errorf("%s：%+v", tc.name, it)
+		}
+	}
+}
+
+// Claude 待命很久（15 分鐘沒動靜就忘掉，Orca 約 30 分鐘也會自己收掉對話）：同一個工作區開過 Codex 時主畫面不能自己跳過去。
+// 綠燈照舊 15 分鐘就熄（使用者要的），也不多列一個對話
+func TestForgottenClaudeKeepsMain(t *testing.T) {
+	for _, viewed := range []bool{true, false} { // false：做完了你一直沒去看
+		now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		c, s := NewClaudeCode(), NewState()
+		c.now, s.now = clock, clock
+		c.viewing = func(string) bool { return viewed }
+		tr := filepath.Join(t.TempDir(), "t.jsonl")
+		os.WriteFile(tr, []byte(`{"type":"user","entrypoint":"orca","message":{"content":"hi"}}`+"\n"), 0o644)
+		ev := func(name string) {
+			b, _ := json.Marshal(map[string]string{"session_id": "s1", "hook_event_name": name, "prompt": "hi", "cwd": `C:\proj\x`, "transcript_path": tr, "reason": "other"})
+			if err := c.Handle(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cx := Item{Key: "cx:a", AI: "chatgpt", FinishedAt: ms(now) - 3600_000} // 一小時前在這裡用過 Codex
+		scan := func(d time.Duration) Frame {
+			now = now.Add(d)
+			x := cx
+			x.Focused = viewed
+			s.ApplyScan(append(c.Items(), x))
+			return s.BuildFrame()
+		}
+		ev("UserPromptSubmit")
+		scan(time.Second)
+		ev("Stop")
+		for i := 1; i <= 3600; i++ {
+			if i == 1800 {
+				ev("SessionEnd")
+			}
+			f := scan(time.Second)
+			if f.AI != "claude" {
+				t.Fatalf("viewed=%v 第 %d 秒跳到 %s", viewed, i, f.AI)
+			}
+			if lit := f.St == "done"; !viewed && lit != (i <= 900) || viewed && lit != (i <= 8) {
+				t.Fatalf("viewed=%v 第 %d 秒：%s", viewed, i, f.St)
+			}
+		}
+		if n := len(s.Snapshot()); n != 1 {
+			t.Fatal("忘掉的對話不列在設定視窗：", n)
+		}
+		if n, _ := c.Status(); n != 0 || !s.HasCLI() {
+			t.Fatal(n)
+		}
+		viewed = true
+		if f := scan(time.Second); f.AI != "claude" {
+			t.Fatal("回到這個工作區：最近用的是 Claude，得到", f.AI)
+		}
+		// 在這裡用了 Codex 就換過去，做完也留在它
+		cx.Gen, cx.GenSince = true, ms(now)
+		if f := scan(time.Second); f.AI != "chatgpt" || f.St != "working" {
+			t.Fatalf("%+v", f)
+		}
+		cx.Gen, cx.FinishedAt = false, ms(now)
+		for i := 0; i < 20; i++ {
+			if f := scan(time.Second); f.AI != "chatgpt" {
+				t.Fatal("剛用過 Codex，不能跳回 Claude")
+			}
+		}
+		now = now.Add(ccQuietKeep)
+		if len(c.Items()) != 0 {
+			t.Fatal("太久沒用要忘掉")
+		}
+	}
+}
+
+// 遠端主機的時鐘快一小時：早就做完的那一個，「最近用過」的時間不能每次掃描都變成現在
+func TestOrcaFutureClock(t *testing.T) {
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	o := NewOrcaView()
+	o.now = func() time.Time { return now }
+	a := orcaAgent{pane: "p1", path: "c:/a", state: "done", since: now.Add(time.Hour).UnixMilli()}
+	first := now.UnixMilli()
+	for i := 0; i < 3; i++ {
+		o.mu.Lock()
+		o.runsLocked([]orcaAgent{a})
+		o.mu.Unlock()
+		if it := o.Items(); len(it) != 1 || it[0].usedAt != first {
+			t.Fatalf("第 %d 次：%+v，應該是 %d", i, it, first)
+		}
+		now = now.Add(time.Minute)
+	}
+	a.state, a.since = "working", a.since+1000 // 真的又開始用了
+	o.runsLocked([]orcaAgent{a})
+	if it := o.Items(); it[0].usedAt != now.UnixMilli() {
+		t.Fatal(it[0].usedAt)
+	}
+}
+
+// 第一次看到就已經做完、又沒說什麼時候做完的：不知道多久以前，不能當成剛用過
+func TestOrcaUnknownTime(t *testing.T) {
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	o := NewOrcaView()
+	o.now = func() time.Time { return now }
+	a := orcaAgent{pane: "p1", path: "c:/a", state: "done"}
+	for i := 0; i < 3; i++ {
+		o.runsLocked([]orcaAgent{a})
+		if it := o.Items(); it[0].usedAt != 0 {
+			t.Fatal(it[0].usedAt)
+		}
+		now = now.Add(time.Minute)
+	}
+	a.state = "working"
+	o.runsLocked([]orcaAgent{a})
+	started := now.UnixMilli()
+	now = now.Add(time.Minute)
+	o.runsLocked([]orcaAgent{a})
+	if it := o.Items(); it[0].usedAt != started {
+		t.Fatal(it[0].usedAt, started)
 	}
 }

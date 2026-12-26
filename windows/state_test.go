@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"math/rand"
 	"testing"
 	"time"
 )
@@ -721,6 +722,52 @@ func TestIdleBothViewedKeepsShownAI(t *testing.T) {
 	}
 }
 
+// 在 Orca 裡（同一個工作區有 Claude 和閒置的 Codex，兩家都算正在看）看著 Claude → 去瀏覽器看 ChatGPT 網頁 → 關掉瀏覽器回到 Orca：
+// 要回到這裡最近用過的 Claude。以前留在「最後看的那家」，也就是剛才的網頁，就一直停在 ChatGPT（2026-12-26 實機）
+func TestBackToOrcaAfterWebPage(t *testing.T) {
+	now := time.Date(2026, 12, 26, 14, 22, 0, 0, time.UTC)
+	s := NewState()
+	s.now = func() time.Time { return now }
+	step := func(why, want string, orca, web bool) {
+		t.Helper()
+		now = now.Add(time.Second)
+		s.ApplyScan([]Item{
+			{Key: "cc:a", AI: "claude", Focused: orca, FinishedAt: 9000}, {Key: "cx:b", AI: "chatgpt", Focused: orca, FinishedAt: 2000},
+			{Key: "cx:c", AI: "chatgpt", Focused: orca}, {Key: "ext:chatgpt:1", AI: "chatgpt", Focused: web}, {Key: "ext:gemini:2", AI: "gemini"},
+		})
+		if f := s.BuildFrame(); f.AI != want {
+			t.Fatalf("%s：應該是 %s，得到 %s", why, want, f.AI)
+		}
+	}
+	s.lastView = "claude"
+	step("在 Orca 看著 Claude", "claude", true, false)
+	step("去看 ChatGPT 網頁", "chatgpt", false, true)
+	step("關掉瀏覽器、還沒問到 Orca 的工作區", "chatgpt", false, false)
+	for i := 0; i < 3; i++ {
+		step("回到 Orca", "claude", true, false)
+	}
+	step("切到別的程式", "claude", false, false)
+}
+
+// 兩家都待命時看「這裡」最近用過哪家，不是整台電腦最近用過哪家：換到 Codex 比較新的工作區就顯示 Codex
+func TestIdleBothViewedPicksRecentlyUsedHere(t *testing.T) {
+	s, _ := newTestState()
+	list := func(inA bool) []Item {
+		return []Item{
+			{Key: "cc:a", AI: "claude", Focused: inA, FinishedAt: 9000}, {Key: "cx:a", AI: "chatgpt", Focused: inA, FinishedAt: 1000},
+			{Key: "cc:b", AI: "claude", Focused: !inA, FinishedAt: 2000}, {Key: "cx:b", AI: "chatgpt", Focused: !inA, FinishedAt: 5000},
+		}
+	}
+	for i := 0; i < 4; i++ {
+		inA := i%2 == 0
+		want := map[bool]string{true: "claude", false: "chatgpt"}[inA]
+		s.ApplyScan(list(inA))
+		if f := s.BuildFrame(); f.AI != want || f.St != "idle" {
+			t.Fatalf("第 %d 次：應該是 %s，得到 %+v", i, want, f)
+		}
+	}
+}
+
 // 電腦時鐘快 2 分鐘：重置時間換成電腦時鐘，不會提早歸零
 func TestQuotaLocalClock(t *testing.T) {
 	now := time.Unix(1792220000, 0)
@@ -749,5 +796,138 @@ func TestStallWatch(t *testing.T) {
 		if w.Tick() != (i == stallLimit) {
 			t.Fatal(i)
 		}
+	}
+}
+
+// 忘掉的 Claude 對話（quiet）只決定「都待命時顯示哪一家」，不能把別家亮著的燈壓成小圓點（外部審查，2026-12-26）
+func TestQuietDoesNotHideOtherLights(t *testing.T) {
+	for _, here := range []bool{true, false} { // here：Orca 說你正在看那個工作區；false = 只知道前景是終端機
+		s, now := newTestState()
+		quiet := Item{Key: "cc:quiet:x", AI: "claude", Focused: true, quiet: true, here: here, usedAt: ms(*now) - 3600_000}
+		web := Item{Key: "ext:gemini:1", AI: "gemini", Focused: true}
+		s.ApplyScan([]Item{web}) // 先看著 Gemini 網頁
+		s.BuildFrame()
+		web.Focused, web.Gen, web.GenSince = false, true, ms(*now)
+		s.ApplyScan([]Item{web, quiet})
+		if f := s.BuildFrame(); f.AI != "gemini" || f.St != "working" {
+			t.Fatalf("here=%v 背景在跑：%+v", here, f)
+		}
+		*now = now.Add(time.Second)
+		web.Gen, web.FinishedAt = false, ms(*now)
+		s.ApplyScan([]Item{web, quiet})
+		if f := s.BuildFrame(); f.AI != "gemini" || f.St != "done" {
+			t.Fatalf("here=%v 背景完成：%+v", here, f)
+		}
+		s.Acknowledge()
+		want := map[bool]string{true: "claude", false: "gemini"}[here] // 開了不相關的終端機：留在最後看的 Gemini
+		if f := s.BuildFrame(); f.AI != want || f.St != "idle" {
+			t.Fatalf("here=%v 都待命：%+v", here, f)
+		}
+	}
+}
+
+// 同一家有兩份額度（Gemini CLI、Antigravity CLI）都在你看的工作區裡：用最近用過的那個，不是名稱排前面或上次在別處顯示的
+func TestIdleSameAIPicksRecentItem(t *testing.T) {
+	s, _ := newTestState()
+	old, agy := Item{Key: "or:a", AI: "gemini", FinishedAt: 1000}, Item{Key: "or:b", AI: "gemini", FinishedAt: 9000, quota: quotaAgy}
+	old.Focused = true
+	s.ApplyScan([]Item{old}) // 上次顯示的是 Gemini CLI
+	s.BuildFrame()
+	agy.Focused = true
+	s.ApplyScan([]Item{old, agy})
+	s.BuildFrame()
+	if s.QuotaShown() != quotaAgy {
+		t.Fatal("應該看 Antigravity 的額度，得到", s.QuotaShown())
+	}
+}
+
+// 這個工作區有忘掉的 Claude 和 Codex（外部審查第二輪，2026-12-26）
+func TestQuietNextToCodex(t *testing.T) {
+	s, now := newTestState()
+	quiet := Item{Key: "cc:quiet:x", AI: "claude", Focused: true, quiet: true, here: true, usedAt: ms(*now) - 1000_000}
+	cx := Item{Key: "cx:a", AI: "chatgpt", Focused: true, FinishedAt: ms(*now) - 5000_000}
+	other := Item{Key: "cc:other", AI: "claude", notInApp: true}
+	check := func(why, ai, st string, list ...Item) {
+		t.Helper()
+		*now = now.Add(time.Second)
+		s.ApplyScan(list)
+		if f := s.BuildFrame(); f.AI != ai || f.St != st {
+			t.Fatalf("%s：應該是 %s %s，得到 %s %s", why, ai, st, f.AI, f.St)
+		}
+	}
+	check("都待命：最近用的是 Claude", "claude", "idle", quiet, cx, other)
+	away, awayCx := quiet, cx
+	away.Focused, away.here, awayCx.Focused = false, false, false
+	check("切到別的程式要留在 Claude", "claude", "idle", away, awayCx, other)
+	otherBusy := other
+	otherBusy.Gen, otherBusy.GenSince = true, ms(*now)
+	check("別區的 Claude 在跑：顯示在跑的那個", "claude", "working", quiet, cx, otherBusy)
+	busy := cx
+	busy.Gen, busy.GenSince = true, ms(*now)
+	check("眼前的 Codex 在跑", "chatgpt", "working", quiet, busy, other)
+	other.GenSince, other.FinishedAt = ms(*now)-1000, ms(*now)
+	check("別區的 Claude 剛做完，不能蓋掉眼前在跑的 Codex", "chatgpt", "working", quiet, busy, other)
+}
+
+// 隨機組合：有燈亮著時，忘掉的對話（quiet）不能影響主燈；狀態沒變時主畫面不能自己跳
+func TestQuietRandom(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	names := []struct{ key, ai string }{{"cc:a", "claude"}, {"cc:b", "claude"}, {"cx:a", "chatgpt"}, {"cx:b", "chatgpt"}, {"or:a", "gemini"}, {"ext:gemini:1", "gemini"}, {"app:claude", "claude"}}
+	lit := 0
+	for round := 0; round < 300; round++ {
+		with, without := NewState(), NewState()
+		with.now, without.now = clock, clock
+		items := map[string]Item{}
+		for step := 0; step < 40; step++ {
+			now = now.Add(time.Duration(1+rnd.Intn(20)) * time.Second)
+			n := names[rnd.Intn(len(names))]
+			it := items[n.key]
+			it.Key, it.AI, it.notInApp = n.key, n.ai, true
+			switch rnd.Intn(6) {
+			case 0:
+				it.Gen, it.GenSince, it.Review = true, now.UnixMilli(), false
+			case 1:
+				if it.Gen {
+					it.Gen, it.Review, it.FinishedAt, it.Failed = false, false, now.UnixMilli(), rnd.Intn(4) == 0
+				}
+			case 2:
+				it.Gen, it.Review = false, false
+			case 3:
+				it.Review, it.ReviewSince = it.Gen, now.UnixMilli()
+			default:
+				it.Focused = !it.Focused
+			}
+			items[n.key] = it
+			if rnd.Intn(8) == 0 {
+				delete(items, n.key)
+			}
+			var list []Item
+			for _, n := range names {
+				if it, ok := items[n.key]; ok {
+					list = append(list, it)
+				}
+			}
+			quiet := Item{Key: "cc:quiet:x", AI: "claude", notInApp: true, quiet: true, Focused: rnd.Intn(2) == 0, usedAt: now.UnixMilli() - int64(rnd.Intn(600_000))}
+			quiet.here = quiet.Focused && rnd.Intn(2) == 0
+			both := append(append([]Item(nil), list...), quiet)
+			without.ApplyScan(list)
+			with.ApplyScan(both)
+			a, b := without.BuildFrame(), with.BuildFrame()
+			if a.St != "idle" {
+				lit++
+				if a.AI != b.AI || a.St != b.St {
+					t.Fatalf("%d/%d：沒有 quiet 是 %s %s，加了變 %s %s\n%+v", round, step, a.AI, a.St, b.AI, b.St, both)
+				}
+			}
+			with.ApplyScan(both)
+			if c := with.BuildFrame(); c.AI != b.AI || c.St != b.St {
+				t.Fatalf("%d/%d：什麼都沒變卻從 %s %s 跳到 %s %s\n%+v", round, step, b.AI, b.St, c.AI, c.St, both)
+			}
+		}
+	}
+	if lit < 3000 {
+		t.Fatal("亮著燈的組合太少，測不到東西：", lit)
 	}
 }

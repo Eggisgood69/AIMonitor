@@ -133,3 +133,54 @@ func TestStatsAtomicSave(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+// 沒做完就停了、之後又開始：Claude Code / Codex / Orca 的來源有明確的開始事件，是新的一輪，秒數重算；
+// 畫面偵測（Claude App 的聊天、背景聊天）中間斷一下多半是同一輪（側邊欄的「執行中」暫時不見、切去別的對話再回來），秒數要接著算
+func TestStatsAfterPause(t *testing.T) {
+	for key, want := range map[string]time.Duration{
+		"cc:a": 3 * time.Second, "cx:a": 3 * time.Second, "or:a": 3 * time.Second,
+		"app:claude:bg:x": 8 * time.Second, "app:claude": 8 * time.Second, "ext:claude:1": 8 * time.Second,
+	} {
+		s, now := newTestState()
+		step := func(n int, it Item) {
+			it.Key, it.AI = key, "claude"
+			for i := 0; i < n; i++ {
+				*now = now.Add(time.Second)
+				s.ApplyScan([]Item{it})
+			}
+		}
+		step(1, Item{})
+		step(5, Item{Gen: true, GenSince: ms(*now)})
+		step(4, Item{})
+		step(3, Item{Gen: true, GenSince: ms(*now)})
+		step(6, Item{FinishedAt: ms(*now)})
+		if d := s.TakeFinished(); len(d) != 1 || d[0].Dur != want {
+			t.Errorf("%s：%+v，應該是 %v", key, d, want)
+		}
+	}
+}
+
+// Codex 停掉馬上重送，兩件事在同一次讀到（中間沒看到停）：秒數只算新的一輪。
+// 同時讀到「做完 + 又開始」時，做完的那一輪秒數要留著
+func TestStatsCodexRestartInOneScan(t *testing.T) {
+	s, now := newTestState()
+	step := func(n int, it Item) {
+		it.Key, it.AI = "cx:a", "chatgpt"
+		for i := 0; i < n; i++ {
+			*now = now.Add(time.Second)
+			s.ApplyScan([]Item{it})
+		}
+	}
+	step(1, Item{})
+	step(6, Item{Gen: true, GenSince: ms(*now)})
+	b := ms(*now)
+	step(4, Item{Gen: true, GenSince: b})
+	fin := ms(*now)
+	c := fin + 500
+	step(3, Item{Gen: true, GenSince: c, FinishedAt: fin})
+	step(1, Item{GenSince: c, FinishedAt: ms(*now)})
+	d := s.TakeFinished()
+	if len(d) != 2 || d[0].Dur != 4*time.Second || d[1].Dur != 3*time.Second {
+		t.Fatal(d)
+	}
+}

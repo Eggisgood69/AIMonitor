@@ -94,9 +94,19 @@ struct Frame {
   String note; uint8_t noteKind = 0;      // 額度重置提醒：1 = 即將重置（黃）、2 = 已重置（綠）
   float p5 = -1, pw = -1;
   uint32_t r5 = 0, rw = 0;
+  bool longOnly = false;                  // 沒有 5 小時額度：p5 / r5 放的是每週的（longQuotaOnly）
   Other others[5]; int nOthers = 0;
   struct Today { int brand; int count; uint32_t secs; } today[3]; int nToday = 0;   // 今日統計
 };
+
+// 只有每週額度（例如 Antigravity CLI 免費版）：每週的當主要數字，大字、外圈、倒數都用它，只有標籤寫 WEEK。
+// 以前大字是「--」、外圈是空的，真正的用量縮在小字裡，使用者覺得很奇怪（2026-12）
+static void longQuotaOnly(Frame& f) {
+  f.longOnly = f.p5 < 0 && f.pw >= 0;
+  if (!f.longOnly) return;
+  f.p5 = f.pw; f.r5 = f.rw;
+  f.pw = -1; f.rw = 0;
+}
 
 static Frame g_frame;
 static float g_redAt = 90;             // 額度幾 % 以上變紅：跟著電腦端「額度重置提醒」的門檻（frame 的 red，提醒關閉時電腦送 0 = 不變紅）
@@ -594,6 +604,7 @@ static uint32_t frameKey(const Frame& f) {
   k = hashStr(k, f.msg);
   k = hashStr(k, f.note) * 31 + f.noteKind;
   k = k * 31 + (f.p5 >= 0 ? 1 : 0) + (f.p5 >= g_redAt ? 2 : 0);   // 5 小時額度的數字由 gaugeTick 慢慢跑過去，不整張重畫
+  if (f.longOnly) k ^= 0x5BD1E995u;   // 分開混進去：加在上一行的話會跟下面的每週額度剛好抵消（62% / WEEK 62% → 只有每週 62% 沒重畫）
   k = k * 31 + (uint32_t)(int)(f.pw * 2 + 0.5f);
   k = k * 31 + f.r5;
   k = k * 31 + f.rw;
@@ -940,7 +951,7 @@ static void drawUsagePage(uint32_t ms) {
     if (left.length()) text(left.c_str(), x, y2, C_LABEL, &fTiny.font, dt);
   };
   const String l5 = fmtLeft(f.r5), lw = fmtLeft(f.rw);
-  if (!hasWeek) column(CX, middle_center, "5-HOUR", col5, l5);
+  if (!hasWeek) column(CX, middle_center, f.longOnly ? "WEEK" : "5-HOUR", col5, l5);
   else {
     snprintf(buf, sizeof buf, "WEEK %d%%", (int)(f.pw + 0.5f));
     // 兩欄整組置中：右欄比較寬（WEEK 100%）時中線往左移，兩邊離內環一樣遠（固定在中間時 WEEK 100% 會碰到內環）
@@ -1070,6 +1081,7 @@ static void drawScene(uint32_t ms) {
     uint32_t capCol = f.note.length() ? (f.noteKind == 2 ? C_GREEN : C_YELLOW) : f.msg.length() ? stColor(f.st) : C_LABEL3;
     char wk[24] = "";
     if (f.pw >= 0) snprintf(wk, sizeof wk, "WEEK %d%%", (int)(f.pw + 0.5f));   // 每週額度：只顯示文字
+    else if (f.longOnly) strcpy(wk, "WEEK");                                   // 大字就是每週的，這裡只寫標籤
     const uint32_t wkCol = f.pw >= g_redAt ? C_RED : C_LABEL2;
     // 下面兩行（WEEK、提醒 / 錯誤 / 重置倒數）的寬度依圓算：字的上下緣離額度環內緣（98.5）留 5。
     // 最下面那行最窄：放不下就跟 WEEK 交換（上面那行比較寬）；還放不下就只顯示放得下的完整單字（不加「…」、不拆兩行）。

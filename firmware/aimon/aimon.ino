@@ -28,7 +28,7 @@
 #include "config.h"
 #include <Preferences.h>
 #include <FFat.h>        // AMOLED 自訂動畫存檔（anim.h）
-#define FW_VERSION "1.13.0"
+#define FW_VERSION "1.13.1"
 
 // arduino-cli 自動產生的函式原型會插在第一個函式之前，先宣告 pollReader 參數用到的型別
 struct LineReader;
@@ -644,6 +644,7 @@ static void handleLine(Stream* src, const String& line) {
   if (doc["red"].is<float>()) { const float r = doc["red"].as<float>(); g_redAt = r > 0 ? r : 1e9f; }   // 變紅門檻；0 = 不變紅（提醒關閉），舊版電腦端不送 = 90
   f.r5 = doc["r5"] | 0UL;
   f.rw = doc["rw"] | 0UL;
+  longQuotaOnly(f);                                   // 只有每週額度：每週的當主要數字顯示
   JsonArray o = doc["o"].as<JsonArray>();
   for (JsonArray item : o) {
     if (f.nOthers >= 5) break;
@@ -1036,7 +1037,7 @@ static uint32_t saverKey() {
   uint32_t k = nowEpoch() / 60;
   k = k * 31 + (linkAlive() ? 1 : 0);
   k = k * 31 + g_frame.brand;
-  k = k * 31 + (uint32_t)(int)(g_frame.p5 + 0.5f);
+  k = k * 31 + (g_frame.p5 >= 0 ? 1 + (uint32_t)(int)(g_frame.p5 + 0.5f) : 0);   // 沒有額度跟 0% 要分開
   k = k * 31 + g_frame.r5 / 60;
   k = k * 31 + (uint32_t)((g_shX + 16) * 64 + g_shY + 16);
   return k;

@@ -213,7 +213,7 @@ func TestCodexTail(t *testing.T) {
 func TestCodexPairWithApp(t *testing.T) {
 	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
 	f.event("task_started")
-	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli() + 800, View: "功能詢問"}
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli() + 800, View: "範例對話"}
 	out := f.merge(ui)
 	if findKey(out, "app:chatgpt") != nil {
 		t.Fatalf("配對後不該再送畫面那項：%+v", out)
@@ -224,7 +224,7 @@ func TestCodexPairWithApp(t *testing.T) {
 	// 切到別的對話：畫面上變成背景項目（同一個標題），還是同一個
 	f.step(4 * time.Second)
 	other := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "別的對話"}
-	bg := Item{Key: "app:chatgpt:bg:功能詢問", AI: "chatgpt", Gen: true, GenSince: f.now.UnixMilli()}
+	bg := Item{Key: "app:chatgpt:bg:範例對話", AI: "chatgpt", Gen: true, GenSince: f.now.UnixMilli()}
 	out = f.merge(other, bg)
 	if findKey(out, "app:chatgpt:bg:") != nil || findKey(out, "app:chatgpt") == nil {
 		t.Fatalf("背景項目要併掉、別的對話照舊：%+v", out)
@@ -246,7 +246,7 @@ func TestCodexPairWithApp(t *testing.T) {
 		t.Fatalf("紀錄完成要蓋過停住的畫面：%+v", out)
 	}
 	// 點開那個對話：正在看
-	ui = Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "功能詢問"}
+	ui = Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "範例對話"}
 	if it := findKey(f.merge(ui), "cx:"); !it.Focused {
 		t.Fatalf("點開後要算正在看：%+v", it)
 	}
@@ -335,7 +335,7 @@ func TestCodexPairAfterRestart(t *testing.T) {
 	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
 	f.event("task_started")
 	f.step(5 * time.Minute)
-	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli(), View: "功能詢問"}
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli(), View: "範例對話"}
 	if out := f.merge(ui); findKey(out, "app:chatgpt") != nil {
 		t.Fatalf("只有一對時要配對：%+v", out)
 	}
@@ -366,7 +366,7 @@ func TestCodexWithState(t *testing.T) {
 	s := NewState()
 	s.now = func() time.Time { return *f.now }
 	f.event("task_started")
-	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli(), View: "功能詢問"}
+	ui := Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, Gen: true, GenSince: f.now.UnixMilli(), View: "範例對話"}
 	s.ApplyScan(f.merge(ui))
 	if fr := s.BuildFrame(); fr.AI != "chatgpt" || fr.St != "working" || len(fr.O) != 0 {
 		t.Fatalf("生成中只要一個燈：%+v", fr)
@@ -385,7 +385,7 @@ func TestCodexWithState(t *testing.T) {
 		t.Fatalf("沒看過要一直亮：%+v", fr)
 	}
 	// 打開視窗看那個對話：8 秒後熄
-	ui = Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "功能詢問"}
+	ui = Item{Key: "app:chatgpt", AI: "chatgpt", Focused: true, View: "範例對話"}
 	s.ApplyScan(f.merge(ui))
 	f.step(9 * time.Second)
 	s.ApplyScan(f.merge(ui))
@@ -704,7 +704,7 @@ func TestCodexScheduledTurn(t *testing.T) {
 	f := newCxFixture(t, cxID, "Codex Desktop", `"vscode"`)
 	s := NewState()
 	s.now = func() time.Time { return *f.now }
-	bg := Item{Key: "app:chatgpt:bg:每日整理", AI: "chatgpt", Buttons: []string{"每日整理"}}
+	bg := Item{Key: "app:chatgpt:bg:範例定時任務", AI: "chatgpt", Buttons: []string{"範例定時任務"}}
 	scan := func() []string { return s.ApplyScan(f.merge(bg)) }
 	run := func(trigger string) (fin []string, during string) {
 		f.step(time.Second)
@@ -761,7 +761,7 @@ func TestCodexScheduledSeenLate(t *testing.T) {
 	s := NewState()
 	s.now = func() time.Time { return *f.now }
 	f.started("automation_heartbeat_scheduled")
-	bg := Item{Key: "app:chatgpt:bg:每日整理", AI: "chatgpt", Gen: true, GenSince: f.now.UnixMilli()}
+	bg := Item{Key: "app:chatgpt:bg:範例定時任務", AI: "chatgpt", Gen: true, GenSince: f.now.UnixMilli()}
 	f.step(8 * time.Second)
 	f.event("task_complete")
 	s.ApplyScan(f.merge(bg))

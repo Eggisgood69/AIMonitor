@@ -73,7 +73,7 @@ var (
 )
 
 // 螢幕顯示用：只顯示目前螢幕上這份額度（Frame.quota）的提醒，別家的不顯示（Windows 通知照樣跳）。
-// 以前別家的提醒在字前面加名字，「CHATGPT 5H RESETS IN 4M」太長被截成「…」；試過改放小 LOGO，使用者覺得太複雜
+// 以前別家的提醒在字前面加名字，「CHATGPT 5H RESETS IN 4M」太長被截成「…」；試過改放小 LOGO，畫面太複雜
 func currentNote(shown string) (text, kind string) {
 	noteMu.Lock()
 	defer noteMu.Unlock()

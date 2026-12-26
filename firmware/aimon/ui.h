@@ -100,7 +100,7 @@ struct Frame {
 };
 
 // 只有每週額度（例如 Antigravity CLI 免費版）：每週的當主要數字，大字、外圈、倒數都用它，只有標籤寫 WEEK。
-// 以前大字是「--」、外圈是空的，真正的用量縮在小字裡，使用者覺得很奇怪（2026-12）
+// 以前大字是「--」、外圈是空的，真正的用量縮在小字裡，看起來像壞掉（2026-12）
 static void longQuotaOnly(Frame& f) {
   f.longOnly = f.p5 < 0 && f.pw >= 0;
   if (!f.longOnly) return;
@@ -872,7 +872,7 @@ static void drawClock(uint32_t ms, bool pageMode) {
     float p = g_frame.p5 > 100 ? 100 : g_frame.p5;
 #if LCD_W > 240
     // AMOLED：外環整圈畫進畫面緩衝（RING_R0 以外，含加寬的段約 110.5），弧放在 112 會被蓋掉、斷斷續續 → 往內移到外環區域外。
-    // 調暗時很暗的顏色也會變成一點一點：用原色、線粗一點；只畫已用的部分，不畫軌道（使用者要的）
+    // 調暗時很暗的顏色也會變成一點一點：用原色、線粗一點；只畫已用的部分，不畫軌道
     const float r = S(107.5f), lit = 1.0f, trk = 0.0f, hw = S(2.0f);
 #else
     const float r = S(112), lit = 0.55f, trk = 0.25f, hw = S(1.5f);
@@ -885,7 +885,7 @@ static void drawClock(uint32_t ms, bool pageMode) {
   const bool hasQ = linkAlive() && g_frame.p5 >= 0;
   const uint32_t c2 = pageMode ? C_LABEL2 : 0xA8A8B0;
   // 整組垂直置中：時間、日期、（額度一行）。日期與額度同一個字級、名字換成官方小 LOGO：
-  // 以前「Claude 68%」「RESETS 2H 10M」用比日期小的字、擠在一起，使用者覺得字大小不一、太擠（2026-11）
+  // 以前「Claude 68%」「RESETS 2H 10M」用比日期小的字、擠在一起，字大小不一、太擠（2026-11）
   const int yT = CY + (hasQ ? SI(-24) : SI(-14));
   char buf[24];
   snprintf(buf, sizeof buf, "%02d:%02d", hh, mm);
@@ -913,7 +913,7 @@ static void pageDots(int y) {
 }
 
 // 額度詳細頁：5 小時（外環）＋本週（內環）。由上往下：官方 LOGO、5 小時大數字、左右兩欄（5-HOUR | WEEK）各一行重置倒數。
-// 以前是名稱文字 + 「5-HOUR · RESETS 4H 18M」一整行 + 本週兩行，使用者覺得太擠、字快碰到內環 → 改成兩欄往中線對齊（2026-11）
+// 以前是名稱文字 + 「5-HOUR · RESETS 4H 18M」一整行 + 本週兩行，太擠、字快碰到內環 → 改成兩欄往中線對齊（2026-11）
 static void drawUsagePage(uint32_t ms) {
   band.fillScreen(C_BG);
   statusRingBand(ms);
@@ -1059,7 +1059,7 @@ static void drawScene(uint32_t ms) {
   statusRingBand(ms);
 
   // 有 AI 時一律用額度的版面。還沒讀到額度（例如 AIMonitor 剛重開、ChatGPT 額度晚一分鐘才讀到）時只畫軌道、數字寫「--」，
-  // 讀到後 gaugeTick 從 0 捲上去。以前沒有額度時改顯示經過時間（0:15 ELAPSED），使用者不要、也看不懂為什麼跳成那樣
+  // 讀到後 gaugeTick 從 0 捲上去。以前沒有額度時改顯示經過時間（0:15 ELAPSED），看不懂為什麼跳成那樣
   if (hasAI) {
     const float p5 = hasUsage ? p5View() : 0;               // 額度變了會慢慢跑過去（韌體 gaugeTick）
     uint32_t uc = f.p5 >= g_redAt ? C_RED : b.color;        // 顏色看目標值、不看捲動中的值：捲過門檻時整圈突然變色很醜（切換 AI 時最明顯）
@@ -1085,7 +1085,7 @@ static void drawScene(uint32_t ms) {
     const uint32_t wkCol = f.pw >= g_redAt ? C_RED : C_LABEL2;
     // 下面兩行（WEEK、提醒 / 錯誤 / 重置倒數）的寬度依圓算：字的上下緣離額度環內緣（98.5）留 5。
     // 最下面那行最窄：放不下就跟 WEEK 交換（上面那行比較寬）；還放不下就只顯示放得下的完整單字（不加「…」、不拆兩行）。
-    // 以前固定寬 150，長的訊息會碰到額度環；截成「USAGE LIMIT RE...」或拆兩行時第二行被截一半，使用者不要看到半句話
+    // 以前固定寬 150，長的訊息會碰到額度環；截成「USAGE LIMIT RE...」或拆兩行時第二行被截一半，不要出現半句話
     const int yA = SI(167), yB = SI(185), wA = circleW(yA, SI(7), S(93.5f)), wB = circleW(yB, SI(7), S(93.5f));
     const int cw = textW(cap.c_str(), &fTiny.font);
     if (!cap.length() || cw <= wB) {

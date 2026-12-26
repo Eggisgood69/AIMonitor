@@ -285,12 +285,12 @@ function Get-RowTitle($e, [string]$status) {
     $b = if ($i -eq 0) { $walker.GetParent($e) } else { $walker.GetParent($b) }
   }
   if (-not $b -or $b.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or -not $b.Current.Name) { return '' }
-  # 狀態後面還可能接別的（實測「台灣夜市美食介紹 未讀回應 包含成品」），從狀態那裡整段去掉
+  # 狀態後面還可能接別的（實測「<標題> 未讀回應 包含成品」），從狀態那裡整段去掉
   return ($b.Current.Name.Trim() -replace ('\s+' + [regex]::Escape($status.Trim()) + '(\s.*)?$'), '').Trim()
 }
 
 # Code 模式時看不到聊天的狀態（2026-11 App 改版後「Claude」模式按鈕不再寫「執行中」，畫面上也沒有任何聊天的元素，實測完全一樣）。
-# 不猜（使用者不要）：切過去時還在跑的聊天先熄燈、記著（$s.away）；切回聊天模式再看側邊欄：
+# 不猜：切過去時還在跑的聊天先熄燈、記著（$s.away）；切回聊天模式再看側邊欄：
 # 還「執行中」就亮回生成中、「未讀回應」= 你不在的時候回答完了（亮完成）、都沒有就繼續記著、不亮。
 # 聊天模式也一樣：背景對話用工具時側邊欄不標執行中，「執行中」不見了只是不知道，只有「未讀回應」才算完成。
 # 模式按鈕如果又寫「執行中」（$script:modeBusySeen），就照舊相信它
@@ -415,7 +415,7 @@ function Update-ClaudeBg($reads, [bool]$focused, [string]$view, [long]$now, [boo
       elseif ($now - $s.awaySince -gt 6 * 3600000) { $bg.Remove($t); continue }
     }
     if ($s.away) { Emit-ClaudeBg $t $s $false $now; continue }
-    # 畫面上的對話跟它同名：可能就是它，也可能是另一個同名的對話（實測兩個「台灣夜市美食介紹」，看著舊的那個時新的被當成畫面上的、丟掉了）
+    # 畫面上的對話跟它同名：可能就是它，也可能是另一個同名的對話（實測遇過：看著舊的那個時新的被當成畫面上的、丟掉了）
     if ($mode -eq 'chat' -and $t -eq $view) {
       # 畫面上有停止鈕 = 就是它在跑：交給 app:claude（切回來時側邊欄對畫面上這個對話晚好幾秒才標「執行中」，2026-11-14 實測 7 秒，停止鈕比較準）
       if ($s.gen -and $viewStop) { $bg.Remove($t); continue }

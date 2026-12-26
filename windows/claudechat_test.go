@@ -49,31 +49,31 @@ func (h *chatHarness) light(key string) string {
 // 新對話：看著它開始生成 → 切到 Code 模式 → 伺服器說寫完 → 亮完成（沒看過，一直亮）
 func TestChatNewConversationFinishesInCodeMode(t *testing.T) {
 	h := newChatHarness(t)
-	viewGen := []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "台灣夜市小吃介紹"}}
+	viewGen := []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例聊天標題之一"}}
 	conv := func(set string) []serverConv {
-		return []serverConv{{ID: "c1", Name: "台灣夜市小吃介紹", Updated: "2026-11-20T16:17:40.123456Z", Settled: set, Created: "2026-11-20T16:16:53.5Z"}}
+		return []serverConv{{ID: "c1", Name: "範例聊天標題之一", Updated: "2026-11-20T16:17:40.123456Z", Settled: set, Created: "2026-11-20T16:16:53.5Z"}}
 	}
 	h.step(time.Second, "chat", viewGen, conv(""))
-	if h.light("app:claude:bg:台灣夜市小吃介紹") != "-" {
+	if h.light("app:claude:bg:範例聊天標題之一") != "-" {
 		t.Fatal("正在看著它跑的時候不該另外送一項（app:claude 負責）")
 	}
 	codeMon := []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "Code 對話"}}
 	h.step(2*time.Second, "code", codeMon, conv(""))
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got != "working" {
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got != "working" {
 		t.Fatalf("Code 模式時伺服器說還沒寫完，應該是生成中：%s", got)
 	}
 	h.step(60*time.Second, "code", codeMon, conv("2026-11-20T16:18:41Z"))
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got != "done" {
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got != "done" {
 		t.Fatalf("伺服器填上結束時間，應該亮完成：%s", got)
 	}
 	h.step(5*time.Minute, "code", codeMon, nil)
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got != "done" {
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got != "done" {
 		t.Fatalf("背景完成要一直亮到你去看：%s", got)
 	}
 	// 切回聊天模式點開它：再亮 8 秒就熄
-	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "台灣夜市小吃介紹"}}, nil)
-	h.step(9*time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "台灣夜市小吃介紹"}}, nil)
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got == "done" {
+	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "範例聊天標題之一"}}, nil)
+	h.step(9*time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "範例聊天標題之一"}}, nil)
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got == "done" {
 		t.Fatalf("點開看過 8 秒後應該熄：%s", got)
 	}
 }
@@ -81,24 +81,24 @@ func TestChatNewConversationFinishesInCodeMode(t *testing.T) {
 // 續聊：updated_at 跳到上次結束之後、結束時間停在舊的 → 生成中；換成新的結束時間 → 完成
 func TestChatContinueOldConversation(t *testing.T) {
 	h := newChatHarness(t)
-	old := serverConv{ID: "c1", Name: "台灣夜市小吃介紹", Updated: "2026-11-20T16:18:41.5Z", Settled: "2026-11-20T16:18:41Z", Created: "2026-11-20T16:16:53Z"}
+	old := serverConv{ID: "c1", Name: "範例聊天標題之一", Updated: "2026-11-20T16:18:41.5Z", Settled: "2026-11-20T16:18:41Z", Created: "2026-11-20T16:16:53Z"}
 	// 已經寫完的舊對話：沒有本機佐證、也沒在跑，不追蹤
 	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", View: "別的對話"}}, []serverConv{old})
-	if h.light("app:claude:bg:台灣夜市小吃介紹") != "-" {
+	if h.light("app:claude:bg:範例聊天標題之一") != "-" {
 		t.Fatal("寫完的舊對話不該出現")
 	}
 	cont := old
 	cont.Updated = "2026-11-20T16:22:46.9Z"
 	// 在 App 續聊（畫面上停止鈕）→ 切到別的對話
-	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "台灣夜市小吃介紹"}}, []serverConv{cont})
+	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例聊天標題之一"}}, []serverConv{cont})
 	h.step(2*time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", View: "別的對話"}}, []serverConv{cont})
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got != "working" {
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got != "working" {
 		t.Fatalf("續聊中應該是生成中：%s", got)
 	}
 	done := cont
 	done.Updated, done.Settled = "2026-11-20T16:22:57.2Z", "2026-11-20T16:22:57Z"
 	h.step(10*time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", View: "別的對話"}}, []serverConv{done})
-	if got := h.light("app:claude:bg:台灣夜市小吃介紹"); got != "done" {
+	if got := h.light("app:claude:bg:範例聊天標題之一"); got != "done" {
 		t.Fatalf("續聊寫完應該亮完成：%s", got)
 	}
 }
@@ -106,13 +106,13 @@ func TestChatContinueOldConversation(t *testing.T) {
 // 中途按停止：結束時間馬上填上，燈不會卡在生成中
 func TestChatStoppedMidway(t *testing.T) {
 	h := newChatHarness(t)
-	run := serverConv{ID: "c3", Name: "台灣茶介紹", Updated: "2026-11-20T16:23:40.1Z", Created: "2026-11-20T16:23:40Z"}
-	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "台灣茶介紹"}}, []serverConv{run})
+	run := serverConv{ID: "c3", Name: "範例聊天二", Updated: "2026-11-20T16:23:40.1Z", Created: "2026-11-20T16:23:40Z"}
+	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例聊天二"}}, []serverConv{run})
 	h.step(time.Second, "code", nil, []serverConv{run})
 	stop := run
 	stop.Updated, stop.Settled = "2026-11-20T16:23:43.3Z", "2026-11-20T16:23:43Z"
 	h.step(2*time.Second, "code", nil, []serverConv{stop})
-	if got := h.light("app:claude:bg:台灣茶介紹"); got == "working" {
+	if got := h.light("app:claude:bg:範例聊天二"); got == "working" {
 		t.Fatalf("按了停止不該還是生成中：%s", got)
 	}
 }
@@ -130,12 +130,12 @@ func TestChatNoLocalEvidenceNoTracking(t *testing.T) {
 // 讀不到伺服器：照舊用 monitor 的背景項目，不亮伺服器的
 func TestChatServerFailureFallsBack(t *testing.T) {
 	h := newChatHarness(t)
-	mon := []Item{{Key: "app:claude:bg:拉麵", AI: "claude", Gen: true, Buttons: []string{"拉麵"}}}
+	mon := []Item{{Key: "app:claude:bg:範例四", AI: "claude", Gen: true, Buttons: []string{"範例四"}}}
 	h.now = h.now.Add(time.Second)
 	h.chats.Observe(mon, "chat")
 	h.chats.ApplyServer(false, 401, "", nil)
 	got := h.chats.Merge(mon)
-	if len(got) != 1 || got[0].Key != "app:claude:bg:拉麵" || !got[0].Gen {
+	if len(got) != 1 || got[0].Key != "app:claude:bg:範例四" || !got[0].Gen {
 		t.Fatalf("讀不到伺服器時要原樣通過：%+v", got)
 	}
 }
@@ -143,11 +143,11 @@ func TestChatServerFailureFallsBack(t *testing.T) {
 // 同名的 monitor 背景項目換成伺服器的；在等你允許的黃燈沿用 monitor 的
 func TestChatMergeReplacesSameTitleKeepsReview(t *testing.T) {
 	h := newChatHarness(t)
-	conv := []serverConv{{ID: "c1", Name: "咖啡器材比較文件", Updated: "2026-11-20T16:23:12Z", Created: "2026-11-20T16:23:12Z"}}
-	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "咖啡器材比較文件"}}, conv)
+	conv := []serverConv{{ID: "c1", Name: "範例文件標題之三", Updated: "2026-11-20T16:23:12Z", Created: "2026-11-20T16:23:12Z"}}
+	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例文件標題之三"}}, conv)
 	mon := []Item{
 		{Key: "app:claude", AI: "claude", View: "別的"},
-		{Key: "app:claude:bg:咖啡器材比較文件", AI: "claude", Gen: true, Review: true, ReviewSince: 123, Buttons: []string{"咖啡器材比較文件"}},
+		{Key: "app:claude:bg:範例文件標題之三", AI: "claude", Gen: true, Review: true, ReviewSince: 123, Buttons: []string{"範例文件標題之三"}},
 		{Key: "app:claude:bg:另一個", AI: "claude", Gen: true, Buttons: []string{"另一個"}},
 	}
 	h.now = h.now.Add(time.Second)
@@ -155,7 +155,7 @@ func TestChatMergeReplacesSameTitleKeepsReview(t *testing.T) {
 	got := h.chats.Merge(mon)
 	n, other := 0, false
 	for _, it := range got {
-		if it.Key == "app:claude:bg:咖啡器材比較文件" {
+		if it.Key == "app:claude:bg:範例文件標題之三" {
 			n++
 			if !it.Review || it.ReviewSince != 123 || !it.Gen {
 				t.Fatalf("要沿用 monitor 的等你允許：%+v", it)
@@ -173,12 +173,12 @@ func TestChatMergeReplacesSameTitleKeepsReview(t *testing.T) {
 // 刪掉的對話（連續幾次不在列表裡）就丟掉
 func TestChatDeletedConversationDropped(t *testing.T) {
 	h := newChatHarness(t)
-	conv := []serverConv{{ID: "c1", Name: "拉麵", Updated: "2026-11-20T16:17:00Z", Created: "2026-11-20T16:16:59Z"}}
-	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "拉麵"}}, conv)
+	conv := []serverConv{{ID: "c1", Name: "範例四", Updated: "2026-11-20T16:17:00Z", Created: "2026-11-20T16:16:59Z"}}
+	h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例四"}}, conv)
 	for i := 0; i < chatMissLimit; i++ {
 		h.step(2*time.Second, "code", nil, []serverConv{})
 	}
-	if h.light("app:claude:bg:拉麵") != "-" {
+	if h.light("app:claude:bg:範例四") != "-" {
 		t.Fatal("刪掉的對話應該丟掉")
 	}
 }
@@ -218,24 +218,24 @@ func TestChatDoneNotReadWhenAppHiddenOrBackground(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newChatHarness(t)
 			conv := func(set string) []serverConv {
-				return []serverConv{{ID: "c1", Name: "拉麵", Updated: "2026-11-20T16:17:00Z", Settled: set, Created: "2026-11-20T16:16:59Z"}}
+				return []serverConv{{ID: "c1", Name: "範例四", Updated: "2026-11-20T16:17:00Z", Settled: set, Created: "2026-11-20T16:16:59Z"}}
 			}
-			h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "拉麵"}}, conv(""))
+			h.step(time.Second, "chat", []Item{{Key: "app:claude", AI: "claude", Focused: true, Gen: true, View: "範例四"}}, conv(""))
 			h.step(2*time.Second, "code", []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "Code 對話"}}, conv(""))
-			if got := h.light("app:claude:bg:拉麵"); got != "working" {
+			if got := h.light("app:claude:bg:範例四"); got != "working" {
 				t.Fatalf("Code 模式：應該是生成中：%s", got)
 			}
-			away := []Item{{Key: "app:claude", AI: "claude", Focused: tc.focused, Hidden: tc.hidden, View: "拉麵"}}
+			away := []Item{{Key: "app:claude", AI: "claude", Focused: tc.focused, Hidden: tc.hidden, View: "範例四"}}
 			h.step(2*time.Second, "chat", away, conv("2026-11-20T16:18:00Z"))
 			h.step(20*time.Second, "chat", away, conv("2026-11-20T16:18:00Z"))
-			if got := h.light("app:claude:bg:拉麵"); got != "done" {
+			if got := h.light("app:claude:bg:範例四"); got != "done" {
 				t.Fatalf("你沒在看，完成要一直亮：%s", got)
 			}
 			// 回到 App（前景、看得到）才算看過
-			front := []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "拉麵"}}
+			front := []Item{{Key: "app:claude", AI: "claude", Focused: true, View: "範例四"}}
 			h.step(time.Second, "chat", front, conv("2026-11-20T16:18:00Z"))
 			h.step(11*time.Second, "chat", front, conv("2026-11-20T16:18:00Z"))
-			if got := h.light("app:claude:bg:拉麵"); got == "done" {
+			if got := h.light("app:claude:bg:範例四"); got == "done" {
 				t.Fatalf("回到 App 看過後應該熄：%s", got)
 			}
 		})
@@ -266,7 +266,7 @@ func TestChatPlaceholderNeedsSingleCandidate(t *testing.T) {
 	}
 	// 伺服器那邊改名了、App 還是 New chat；網頁版又開了一個新對話 → 不是 App 這個
 	later := []serverConv{
-		{ID: "a", Name: "台灣茶介紹", Updated: "2026-11-20T16:16:55Z", Created: "2026-11-20T16:16:51Z"},
+		{ID: "a", Name: "範例聊天二", Updated: "2026-11-20T16:16:55Z", Created: "2026-11-20T16:16:51Z"},
 		{ID: "w", Name: "", Updated: "2026-11-20T16:16:56Z", Created: "2026-11-20T16:16:56Z"},
 	}
 	h.step(2*time.Second, "chat", unnamed, later)

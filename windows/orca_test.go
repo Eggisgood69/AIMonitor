@@ -15,8 +15,8 @@ const orcaSample = `{"id":"x","ok":true,"result":{"worktrees":[
  {"path":"C:/proj/AIMonitor","isActive":false,"unread":false,"agents":[{"state":"working","prompt":"私人內容"}]},
  {"path":"C:/proj/AIMonitor/.claude/worktrees/fix","isActive":false},
  {"path":"C:\\proj\\中文專案","isActive":true},
- {"path":"C:\\proj\\Voron 0.2","isActive":false},
- {"path":"C:\\proj\\Voron 0.2","isActive":false}],"totalCount":5}}`
+ {"path":"C:\\proj\\Demo 0.2","isActive":false},
+ {"path":"C:\\proj\\Demo 0.2","isActive":false}],"totalCount":5}}`
 
 func orcaActivate(path string) []byte {
 	var d map[string]any
@@ -91,13 +91,13 @@ func TestOrcaViewing(t *testing.T) {
 	if !o.Viewing(`C:\proj\AIMonitor\windows`) || o.Viewing(`C:\proj\AIMonitor\.claude\worktrees\fix\windows`) {
 		t.Fatal("裡面的工作區不是打開的那個")
 	}
-	o.Apply("orca.exe", orcaActivate(`C:\proj\Voron 0.2`), nil)
-	if !o.Viewing(`C:\proj\Voron 0.2`) {
+	o.Apply("orca.exe", orcaActivate(`C:\proj\Demo 0.2`), nil)
+	if !o.Viewing(`C:\proj\Demo 0.2`) {
 		t.Fatal("同一個資料夾有兩個工作區，其中一個打開著就算")
 	}
 	// 太久沒問到新的就不算
 	now = now.Add(orcaFresh + time.Second)
-	if o.Viewing(`C:\proj\Voron 0.2`) {
+	if o.Viewing(`C:\proj\Demo 0.2`) {
 		t.Fatal("舊的結果不能一直用")
 	}
 	// 切走再切回來：之前的結果作廢
@@ -468,7 +468,7 @@ func TestSessionEndRemoves(t *testing.T) {
 }
 
 // Claude 待命很久（15 分鐘沒動靜就忘掉，Orca 約 30 分鐘也會自己收掉對話）：同一個工作區開過 Codex 時主畫面不能自己跳過去。
-// 綠燈照舊 15 分鐘就熄（使用者要的），也不多列一個對話
+// 綠燈照舊 15 分鐘就熄，也不多列一個對話
 func TestForgottenClaudeKeepsMain(t *testing.T) {
 	for _, viewed := range []bool{true, false} { // false：做完了你一直沒去看
 		now := time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)

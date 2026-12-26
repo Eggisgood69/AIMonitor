@@ -19,13 +19,13 @@ git diff --stat HEAD   # 再加上尚未 commit 的改動
 - `firmware/` 有改 → 韌體要升版：`firmware/aimon/aimon.ino` 的 `#define FW_VERSION "x.y.z"`
 - 任何會進 exe 的改動（`windows/` 或韌體）→ 電腦端要升版：`windows/main_windows.go` 的 `const version = "x.y.z"`
   （韌體改了也要升電腦端，因為新韌體是內建在 exe 裡發出去的）
-- 只改 README / LICENSE / CLAUDE.md 之類的文件 → 不用升版，也不用建置
+- 只改 README / LICENSE / AGENTS.md 之類的文件 → 不用升版，也不用建置
 
 預設升修訂號（最後一碼 +1）。新功能或協定改變時可以升次版號，但先問使用者。
 
 為什麼要確實升韌體版本：電腦端是比對 `windows/fw/version.txt` 和螢幕回報的 `fw` 來決定要不要顯示「可更新」。韌體改了卻沒升版，使用者的螢幕永遠不會提示更新。
 
-升版後同步更新 `CLAUDE.md` 的「目前：AIMonitor x.y.z、韌體 x.y.z」那一行。
+升版後同步更新 `AGENTS.md` 的「目前：AIMonitor x.y.z、韌體 x.y.z」那一行。
 
 `windows/fw/version.txt` 和 `windows/fw/aimon-<hw>.bin` 不要手動改，`build.ps1` 會從 `FW_VERSION` 自動產生（兩種螢幕共用版本號）。
 
@@ -62,7 +62,7 @@ git diff --stat HEAD   # 再加上尚未 commit 的改動
 3. 韌體有改才燒，用 `build.ps1` 剛編好的檔案，不必重編，**每塊螢幕都要燒**：
    - 1.28 吋（c3）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32c3:CDCOnBoot=cdc' --input-dir build\firmware\c3 firmware\aimon`
    - AMOLED（s3a175）：`arduino-cli upload -p COMx --fqbn 'esp32:esp32:esp32s3:CDCOnBoot=cdc,USBMode=hwcdc,PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB' --input-dir build\firmware\s3a175 firmware\aimon`
-   （兩種都用 esp32 核心 2.0.9，安裝方式在 CLAUDE.md「建置」）
+   （兩種都用 esp32 核心 2.0.9，安裝方式在 AGENTS.md「建置」）
 4. 安裝並啟動：把 `windows\AIMonitor.exe` 複製到 `%LOCALAPPDATA%\AIMonitor\AIMonitor.exe`，再用 WMI 啟動那一份
    （從安裝位置、不帶參數啟動 → 不會跳出設定視窗）。**不要用 `Start-Process`**：那樣 AIMonitor 會跟著 Claude App 一起被關掉
    ```powershell
@@ -95,7 +95,7 @@ push 到 GitHub 之前，先把這次（以及上次 push 之後所有還沒 pus
 跟程式一起 push，不要讓 GitHub 上的說明落後於程式：
 
 - `README.md`：螢幕畫面、燈號、頁面、設定視窗、按鈕操作、安裝步驟有變就要改
-- `CLAUDE.md`：版本號那一行、主燈規則、目錄、協定（只放每次都用得到的，不要把坑寫回來）
+- `AGENTS.md`：版本號那一行、主燈規則、目錄、協定（只放每次都用得到的，不要把坑寫回來）
 - `docs/notes/<主題>.md`：新踩到的坑寫進對應那一份；待處理在 `backlog.md`
 - 用 `git log origin/main..HEAD` 和 `git diff` 找出要寫的東西；畫面（`firmware/aimon/ui.h`）有改就重新產生預覽圖片，檢查圖片跟現在的畫面一致：
   `./firmware/preview/build-preview.ps1`（需要 zig：`winget install zig.zig`）。

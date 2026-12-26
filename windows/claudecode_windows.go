@@ -76,6 +76,9 @@ func startClaudeCodeServer() {
 			if e.HookEventName == "UserPromptSubmit" && e.Prompt != "" && ccAutoPrompt(e.Prompt) {
 				extra = "(auto)" // App 自動叫醒的一輪，不是你送的（不記內容）
 			}
+			if e.HookEventName == "SessionEnd" {
+				extra = e.Reason
+			}
 			logf("claude code hook: %s %s %s", e.HookEventName, shortID(e.SessionID), extra)
 		}
 		go rescan()
@@ -137,12 +140,26 @@ func afterScan(finished []string, force bool) {
 	for _, ai := range finished {
 		logf("%s finished: re-read quota", ai)
 		if ai == "claude" {
-			go func() { time.Sleep(3 * time.Second); pollUsage() }()
+			rereadQuota(ai, 3*time.Second)
 		} else {
-			a := ai
-			go func() { time.Sleep(5 * time.Second); pollProviders(a) }()
+			rereadQuota(ai, 5*time.Second)
 		}
 	}
+}
+
+// 過一會兒重新讀這份額度（quotaKey）
+func rereadQuota(key string, after time.Duration) {
+	go func() {
+		time.Sleep(after)
+		switch key {
+		case "claude":
+			pollUsage()
+		case quotaAgy:
+			readAgyQuota()
+		default:
+			pollProviders(key)
+		}
+	}()
 }
 
 func ccInstalled() bool {

@@ -87,7 +87,7 @@ func abs64(v int64) int64 {
 	return v
 }
 
-var aiNames = map[string]string{"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini"}
+var aiNames = map[string]string{"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini", quotaAgy: "Antigravity"}
 
 // 通知文字（中文，給 Windows 通知）
 func (e ResetEvent) Text() (title, body string) {

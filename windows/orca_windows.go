@@ -72,7 +72,8 @@ func orcaLoop() {
 	google, checked := false, time.Time{}
 	for range time.Tick(time.Second) {
 		lit, busy := false, false
-		for _, l := range strings.Split(state.Lights(), " ") {
+		lights := state.Lights()
+		for _, l := range strings.Split(lights, " ") {
 			if strings.HasPrefix(l, "cc:") || strings.HasPrefix(l, "cx:") || strings.HasPrefix(l, "or:") {
 				if strings.Contains(l, "=working") {
 					busy = true
@@ -80,6 +81,9 @@ func orcaLoop() {
 					lit = true
 				}
 			}
+		}
+		if !lit && !busy && orcaView.IdleDue(lights != "") {
+			lit = state.HasCLI() // 大家都待命：偶爾問一次
 		}
 		cli := orcaView.Poll(lit, busy)
 		if cli == "" {

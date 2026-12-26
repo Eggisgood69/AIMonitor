@@ -12,11 +12,11 @@
 |---|---|
 | 🟢 綠色慢呼吸 | 正在生成 |
 | 🟡 黃色快呼吸 | 等你允許或回答 |
-| 🟢 綠色恆亮 | 完成（背景完成的會一直亮到你去看） |
+| 🟢 綠色恆亮 | 完成（背景完成的會亮到你去看；Claude Code 的對話 15 分鐘沒動靜就自己熄） |
 | 🔴 紅色雙閃 | 出錯或額度用完 |
 | ⚪ 暗灰 | 待命 |
 
-- **內圈與大數字**：5 小時額度用了幾 %，到提醒門檻（預設 90%）變紅；`WEEK` 是每週額度，最下面是重置倒數。
+- **內圈與大數字**：5 小時額度用了幾 %，到提醒門檻（預設 90%）變紅；`WEEK` 是每週額度，最下面是重置倒數。沒有 5 小時額度的方案，大數字和內圈直接顯示每週額度，下面標 `WEEK`。
 - **下方小圓點**：其他對話的狀態。
 - **同時有好幾個對話時**，優先顯示你還沒看到的事（等你允許 > 出錯 > 完成 > 生成中）。
 - **換頁**：BOOT 鍵短按（AMOLED 左右滑）：狀態 → 額度詳細 → 今日統計 → 時鐘。
@@ -62,7 +62,7 @@
     每 2 秒讀一次**對話列表**（只讀標題與更新 / 結束時間，不讀對話內容，只在有聊天在跑時讀），寫完就亮完成。
     不想讓它讀的話，設定分頁「偵測」裡關掉「claude.ai 對話狀態」：Code 模式時聊天的燈就不亮，切回聊天模式後才照側邊欄補上。
 - **Claude Code**：設定分頁「偵測」裡打開「Claude Code」（會在 `~/.claude/settings.json` 加入 hooks，關掉就移除）。
-- **Orca**：在 [Orca](https://github.com/stablyai/orca) 裡跑的 Claude Code、Codex 與 Google 的 CLI（Antigravity / Gemini CLI，算 Gemini）也會亮燈，不用設定。你打開那個工作區看過，綠燈就熄；別的工作區完成的會一直亮到你去看。沒裝 Orca 不受影響。
+- **Orca**：在 [Orca](https://github.com/stablyai/orca) 裡跑的 Claude Code、Codex 與 Google 的 CLI（Antigravity / Gemini CLI，算 Gemini）也會亮燈。Codex 和 Google 的 CLI 不用設定，Claude Code 照上一項打開。你打開那個工作區看過，綠燈就熄；別的工作區完成的會亮到你去看（Claude Code 一樣是 15 分鐘沒動靜就熄）。Antigravity CLI 在跑時螢幕顯示它自己的額度（跟 Gemini 網頁是兩份；免費方案只有每週）。沒裝 Orca 不受影響。
 - ChatGPT App 的**定時任務**自己跑的那幾次不亮燈、也不算進統計，只有等你核准時亮黃燈。
 - **網頁版**（claude.ai、chatgpt.com、gemini.google.com）：要裝附的瀏覽器擴充功能。
   Chrome 開 `chrome://extensions` → 開「開發人員模式」→「載入未封裝項目」→ 選 `%LOCALAPPDATA%\AIMonitor\extension`（設定視窗有按鈕直接打開）。
@@ -92,8 +92,8 @@
 
 ## 開發
 
-- 建置：`./build.ps1`（需要 Go 1.22+ 與 arduino-cli，詳見 [CLAUDE.md](CLAUDE.md)）。
-- 韌體原始碼在 `firmware/aimon/`，電腦端在 `windows/`，序列埠協定寫在 [CLAUDE.md](CLAUDE.md)，實作細節與踩過的坑在 [docs/notes/](docs/notes/)。
+- 建置：`./build.ps1`（需要 Go 1.22+ 與 arduino-cli，詳見 [AGENTS.md](AGENTS.md)）。
+- 韌體原始碼在 `firmware/aimon/`，電腦端在 `windows/`，序列埠協定寫在 [AGENTS.md](AGENTS.md)，實作細節與踩過的坑在 [docs/notes/](docs/notes/)。
 
 ## 授權
 

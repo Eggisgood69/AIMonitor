@@ -72,16 +72,16 @@ var (
 	noteUntil time.Time
 )
 
-// 螢幕顯示用：只顯示目前螢幕上這家 AI（mainAI）的提醒，別家的不顯示（Windows 通知照樣跳）。
+// 螢幕顯示用：只顯示目前螢幕上這份額度（Frame.quota）的提醒，別家的不顯示（Windows 通知照樣跳）。
 // 以前別家的提醒在字前面加名字，「CHATGPT 5H RESETS IN 4M」太長被截成「…」；試過改放小 LOGO，使用者覺得太複雜
-func currentNote(mainAI string) (text, kind string) {
+func currentNote(shown string) (text, kind string) {
 	noteMu.Lock()
 	defer noteMu.Unlock()
 	now := time.Now()
 	if now.After(noteUntil) {
 		return "", ""
 	}
-	if noteEv.AI != mainAI {
+	if noteEv.AI != shown {
 		return "", ""
 	}
 	return noteEv.Short(now), noteEv.Kind
@@ -129,12 +129,7 @@ func reminderLoop() {
 			noteMu.Unlock()
 			pushFrame(true)
 			if e.Kind == "reset" { // 重置後馬上重新讀取用量
-				if e.AI == "claude" {
-					go func() { time.Sleep(20 * time.Second); pollUsage() }()
-				} else {
-					a := e.AI
-					go func() { time.Sleep(20 * time.Second); pollProviders(a) }()
-				}
+				rereadQuota(e.AI, 20*time.Second)
 			}
 		}
 	}

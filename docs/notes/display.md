@@ -93,7 +93,7 @@
 
 ## 自訂動畫
 
-- AMOLED 自訂動畫（2026-11-13，韌體 1.13.0 / AIMonitor 1.17.0，PR #5 外部貢獻，anim.h / anim*.go）：主燈是 Claude 時用使用者的影片（140×114、15 fps、最長 8 秒）取代 Clawd，協定在 CLAUDE.md。
+- AMOLED 自訂動畫（2026-11-13，韌體 1.13.0 / AIMonitor 1.17.0，PR #5 外部貢獻，anim.h / anim*.go）：主燈是 Claude 時用使用者的影片（140×114、15 fps、最長 8 秒）取代 Clawd，協定在 AGENTS.md。
   動畫比 Clawd（約 128×90）寬、往上伸進圓頂（超過額度環內緣 96 的部分不畫），螢幕保護亂跑的還是 Clawd。合併時補修的（PR 原本的問題，使用者實測看到前兩個）：
   (1) 傳的時候收的是原始資料、不更新 `g_lastFrameMs`，傳超過 20 秒螢幕顯示 Disconnected（實測 1.8 MB 就要 24 秒）→ `animKeepLink`；
   (2) 換回 Clawd 時 clawdTick 只清 Clawd 那塊、`av` 不在 frameKey，留下殘影 → loop 看 `animOn()` 變了就整張重畫；
@@ -102,3 +102,5 @@
   → 開機時（wifiInit 之前）就配好一塊最大的 `g_animMem`（120 格），收、播共用，不再配置 / 放掉。開機後 PSRAM 還剩約 1.5 MB（hello 的 `ps` / `psb`）。
   AMOLED 的 USB 接收緩衝因此是 24 KB（一段 16 KB，hwcdc 滿了直接丟資料）；寫 FFat 時主迴圈會頓、第一次要格式化 FFat 停好幾秒。麥克風模式下不傳。
   只傳給支援的韌體（1.17.1）：舊韌體 hello 沒有 `av`、新韌體沒存動畫是 `av:0`，以前兩種都當 AV = 0 照傳，舊韌體不會回 rdy、卡 60 秒顯示 Disconnected、每分鐘重試（外部審查抓到）→ hello 有沒有 `av` 欄位記成 `Anim`（`animDecide`），不支援就不傳、設定視窗提示更新韌體
+- 只有每週額度（2026-12-26，韌體 1.13.1，ui.h `longQuotaOnly`）：電腦只送 `pw`、沒有 `p5`（Antigravity CLI 免費版、只有長時窗的 ChatGPT 方案）時，以前大字是「--」、外圈是空的，使用者覺得很奇怪 → 收到後就把每週的搬到 `p5` / `r5`、記 `longOnly`，
+  大字、外圈、捲動、變紅、螢幕保護全部沿用，只有標籤不同（狀態頁寫 `WEEK`、詳細頁 `5-HOUR` 換成 `WEEK`）。之後讀到 5 小時額度就自己換回來。兩個都沒有才是「--」。

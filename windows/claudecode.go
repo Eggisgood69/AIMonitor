@@ -46,12 +46,14 @@ type ccSession struct {
 	Transcript  string    // 對話紀錄檔（.jsonl），用來發現你按了中斷
 	checkedAt   time.Time // 上次看紀錄檔的時間（不存檔）
 	PromptAt    int64     // 你最近一次送出訊息的時間：紀錄檔裡比這早的「中斷」是上一輪的
+	stoppedAt   time.Time // 從紀錄檔看到你按了中斷的時間（不存檔）
 	AskAgent    string    // 黃燈是哪個子代理要的（agent_id，空的 = 主對話）：別的代理還在跑不算你回答了
 }
 
 type ClaudeCode struct {
 	mu       sync.Mutex
 	sessions map[string]*ccSession
+	quiet    map[string]*ccSession // 忘掉的對話，每個資料夾留最近一個（forgetLocked）
 	lastAt   time.Time
 	now      func() time.Time
 	termFg   bool                  // 前景視窗是終端機 / 編輯器：當作你正在看 Claude Code
@@ -134,8 +136,27 @@ func (c *ClaudeCode) focusedLocked(s *ccSession) bool {
 }
 
 func NewClaudeCode() *ClaudeCode {
-	return &ClaudeCode{sessions: map[string]*ccSession{}, now: time.Now}
+	return &ClaudeCode{sessions: map[string]*ccSession{}, quiet: map[string]*ccSession{}, now: time.Now}
 }
+
+// 忘掉的對話多久內還記得「你在這個資料夾用過 Claude」（跟 Codex 紀錄的 cxKeep 一樣長）
+const ccQuietKeep = cxKeep
+
+// 忘掉一個對話：燈熄掉、不再列出來，但記得你在這個資料夾用過 Claude（呼叫時要持有 c.mu）。
+// Codex 的對話會記 12 小時，只有 Claude 忘掉的話，同一個工作區就變成「只看著 Codex」，主畫面自己跳到 ChatGPT（1.19.12）。
+// Claude App 裡的不用：App 自己有一項
+func (c *ClaudeCode) forgetLocked(id string, s *ccSession) {
+	delete(c.sessions, id)
+	if s.Host == "claude-desktop" || s.usedAt() == 0 {
+		return
+	}
+	k := strings.ToLower(s.Home + "|" + s.Cwd)
+	if old := c.quiet[k]; old == nil || s.usedAt() > old.usedAt() {
+		c.quiet[k] = s
+	}
+}
+
+func (s *ccSession) usedAt() int64 { return max(s.GenSince, s.ReviewSince, s.FinishedAt) }
 
 type ccEvent struct {
 	SessionID        string          `json:"session_id"`
@@ -148,6 +169,7 @@ type ccEvent struct {
 	ToolInput        json.RawMessage `json:"tool_input"`
 	TranscriptPath   string          `json:"transcript_path"`
 	Prompt           string          `json:"prompt"`   // UserPromptSubmit：這一輪的內容
+	Reason           string          `json:"reason"`   // SessionEnd：clear / logout / other …
 	AgentID          string          `json:"agent_id"` // 在子代理裡觸發時才有
 }
 
@@ -209,6 +231,9 @@ func ccTranscriptHost(path string) string {
 // 紀錄檔是非同步寫入的：中斷後馬上再送一則，新訊息可能還沒寫進去，最後一則還是上一輪的中斷。
 // since = 這一輪送出的時間（ms，0 = 不知道），比它早的中斷不算（以前會把剛開始的這一輪熄掉，純文字回答整輪不亮）
 const ccInterruptCheck = 2 * time.Second
+
+// 按停止後多久內的 SessionEnd 算是同一件事（實測同一秒到；紀錄檔可能先被看到）
+const ccStopEnd = 10 * time.Second
 
 func ccInterrupted(path string, since int64) bool {
 	if !strings.EqualFold(filepath.Ext(path), ".jsonl") {
@@ -356,6 +381,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 		keepAsk := s.Review && s.Asking && e.Prompt != "" && ccAutoPrompt(e.Prompt)
 		s.Gen, s.GenSince, s.Review, s.PromptAt = true, ms, false, ms
 		s.Failed, s.ErrMsg = false, ""
+		s.stoppedAt = time.Time{}
 		s.Asking, s.AskAfter = false, keepAsk
 	case "PermissionRequest":
 		startGen()
@@ -416,6 +442,21 @@ func (c *ClaudeCode) Handle(body []byte) error {
 		s.Gen, s.Review = false, false
 		s.Failed, s.ErrMsg = true, ccErrMsg(e.Error)
 	case "SessionEnd":
+		// 在 Orca 裡按停止會直接結束對話，下一則訊息再用同一個 id 續聊：對話還開著，留著當待命（跟其他待命的對話一樣，太久沒動靜才移除）。
+		// 以前馬上拿掉，同一個工作區有閒置的 Codex 時主畫面就跳到 ChatGPT，再送訊息才跳回來
+		// 只限 Orca、這一輪還沒做完的：終端機 / Claude App 關掉、/clear、做完或問完問題之後才結束的，照舊馬上拿掉
+		stopped := s.Gen || !s.stoppedAt.IsZero() && now.Sub(s.stoppedAt) < ccStopEnd
+		if h := ccTranscriptHost(s.Transcript); h != "" {
+			s.Host = h // 剛開始的對話可能還沒看過；最後一則太長讀不到時用之前記下的
+		}
+		if stopped && e.Reason != "clear" && e.Reason != "logout" && s.Host == "orca" {
+			s.Gen, s.Review, s.Waiting, s.Asking, s.AskAfter = false, false, false, false, false // 不亮完成
+			break
+		}
+		if e.Reason == "other" && s.Host == "orca" {
+			c.forgetLocked(e.SessionID, s) // 你關掉的，或 Orca 自己收掉閒置的對話（約 30 分鐘），分不出來
+			break
+		}
 		delete(c.sessions, e.SessionID)
 	}
 	c.saveLocked()
@@ -447,6 +488,7 @@ func (c *ClaudeCode) Items() []Item {
 			s.checkedAt = now
 			if ccInterrupted(s.Transcript, s.PromptAt) {
 				s.Gen, s.Review, s.Waiting, s.Asking, s.AskAfter = false, false, false, false, false // 你自己停的：不亮完成
+				s.stoppedAt = now
 				changed = true
 			}
 		}
@@ -460,7 +502,7 @@ func (c *ClaudeCode) Items() []Item {
 		idle := !s.Gen && !s.Review
 		// 很久沒動靜的工作階段就移除（終端機直接關掉時不一定有 SessionEnd）
 		if (idle && now.Sub(s.Last) > 15*time.Minute) || now.Sub(s.Last) > 3*time.Hour {
-			delete(c.sessions, id)
+			c.forgetLocked(id, s)
 			changed = true
 			continue
 		}
@@ -481,6 +523,14 @@ func (c *ClaudeCode) Items() []Item {
 			}
 		}
 		out = append(out, it)
+	}
+	for k, s := range c.quiet {
+		if now.UnixMilli()-s.usedAt() > ccQuietKeep.Milliseconds() {
+			delete(c.quiet, k)
+			continue
+		}
+		out = append(out, Item{Key: "cc:quiet:" + k, AI: "claude", Focused: c.focusedLocked(s), notInApp: true, quiet: true, usedAt: s.usedAt(),
+			here: c.viewing != nil && (c.viewing(s.Home) || c.viewing(s.Cwd))})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out

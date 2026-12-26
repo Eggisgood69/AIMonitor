@@ -44,6 +44,17 @@ type Item struct {
 	pairedFin int64 // app:claude：這次完成已經併到對應的 Claude Code 對話
 	// Claude Code 對話確定是在 Orca 裡跑的：不會是 Claude App 畫面上的那個，不跟 app:claude 配對
 	notInApp bool
+	usedAt   int64  // 最近一次在用的時間（開始、完成、還在跑）；來源可以先給一個
+	here     bool   // 確定你正在看這個資料夾（問過 Orca），不是只知道終端機在前景；只有 quiet 用
+	quiet    bool   // 忘掉的 Claude Code 對話，只記得你在這個資料夾用過 Claude：不亮燈、不列在設定視窗
+	quota    string // 額度看哪一份（SetQuota 的 key），空的 = 跟 AI 同名那份。Antigravity CLI 亮 Gemini 的燈，但額度是自己的（agy.go）
+}
+
+func (it *Item) quotaKey() string {
+	if it.quota != "" {
+		return it.quota
+	}
+	return it.AI
 }
 
 type Quota struct {
@@ -81,6 +92,7 @@ type Frame struct {
 	D        [][]interface{} `json:"d,omitempty"`    // 今日統計 [[ai, 次數, 秒數], ...]
 	Note     string          `json:"note,omitempty"` // 額度重置提醒（螢幕上的短字）
 	NK       string          `json:"nk,omitempty"`   // soon / reset
+	quota    string          // 這個畫面的額度是哪一份（Item.quotaKey），不送給螢幕
 }
 
 type Finish struct {
@@ -101,14 +113,16 @@ type State struct {
 	done      []Finish
 	items     map[string]*Item
 	quota     map[string]*Quota
-	quotaPath string     // 額度存檔（quotastore.go），空的 = 不存
-	hist      *QuotaHist // 額度歷史（quotahist.go，統計分頁的曲線），nil = 不記
-	lastView  string     // 你最後在看的 AI（切到別的程式後，大家都待命時主畫面還是它）
+	quotaPath string            // 額度存檔（quotastore.go），空的 = 不存
+	hist      *QuotaHist        // 額度歷史（quotahist.go，統計分頁的曲線），nil = 不記
+	lastView  string            // 你最後在看的 AI（切到別的程式後，大家都待命時主畫面還是它）
+	lastItem  map[string]string // 每家 AI 最後一次當主畫面的是哪個項目（idleItem）
+	shown     string            // 主畫面現在顯示哪一份額度
 	now       func() time.Time
 }
 
 func NewState() *State {
-	return &State{genAcc: map[string]int64{}, items: map[string]*Item{}, quota: map[string]*Quota{}, now: time.Now}
+	return &State{genAcc: map[string]int64{}, items: map[string]*Item{}, quota: map[string]*Quota{}, lastItem: map[string]string{}, now: time.Now}
 }
 
 // 主燈的優先順序：「你沒看到的事」優先，你正在看的對話自己看得到。
@@ -145,7 +159,13 @@ func rank(it *Item, st string, nowMs int64) int {
 	return 0
 }
 
-// 套用偵測程式的一次回報。回傳：是否有項目剛完成（用來觸發額度更新）
+// 有明確開始事件的來源（hooks、對話紀錄、Orca）：沒完成就停、之後又開始 = 新的一輪。
+// 看畫面判斷的（app: / web: / ext:）不算：背景聊天用工具時「執行中」會暫時不見、切去別的對話再回來，都還是同一輪
+func exactStart(key string) bool {
+	return strings.HasPrefix(key, "cc:") || strings.HasPrefix(key, "cx:") || strings.HasPrefix(key, "or:")
+}
+
+// 套用偵測程式的一次回報。回傳剛完成的項目要重讀哪一份額度（quotaKey）
 func (s *State) ApplyScan(list []Item) (finished []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -163,6 +183,20 @@ func (s *State) ApplyScan(list []Item) (finished []string) {
 		if prev != nil && prev.Gen && !prev.Review {
 			s.genAcc[it.Key] += dt
 		}
+		// 新的一輪：上一輪被你停掉的話沒有「完成」，秒數不能算到這一輪。
+		// Codex 停掉馬上重送時，兩件事可能在同一次讀到（前後都是生成中、開始時間不同）；同時還讀到完成的話，秒數是那一輪的，下面會算進去。
+		// Claude Code 生成中再送一則訊息也會換開始時間，但還是同一輪，所以只看 cx
+		if prev != nil && it.Gen && it.GenSince != prev.GenSince && exactStart(it.Key) &&
+			(!prev.Gen || strings.HasPrefix(it.Key, "cx:") && it.FinishedAt == prev.FinishedAt) {
+			s.genAcc[it.Key] = 0
+		}
+		it.usedAt = max(it.usedAt, it.GenSince, it.ReviewSince, it.FinishedAt)
+		if prev != nil {
+			it.usedAt = max(it.usedAt, prev.usedAt)
+		}
+		if it.Gen || it.Review {
+			it.usedAt = max(it.usedAt, nowMs)
+		}
 		newFin := false
 		if prev != nil {
 			it.doneUntil, it.pairedFin = prev.doneUntil, prev.pairedFin
@@ -178,7 +212,7 @@ func (s *State) ApplyScan(list []Item) (finished []string) {
 			it.doneUntil = forever // 錯誤要等你看過（或長按 BOOT）才熄
 		}
 		if newFin {
-			finished = append(finished, it.AI)
+			finished = append(finished, it.quotaKey())
 			fin := Finish{it.AI, time.Duration(s.genAcc[it.Key]) * time.Millisecond}
 			if it.Key == "app:claude" {
 				s.pending = append(s.pending, pendingFinish{fin, it.FinishedAt})
@@ -293,8 +327,17 @@ func (s *State) SetQuota(ai string, q Quota) {
 	defer s.mu.Unlock()
 	q.T = s.now()
 	s.quota[ai] = &q
-	s.hist.Add(ai, q.P5, q.PW)
+	if ai != quotaAgy { // 統計分頁的曲線只有三家
+		s.hist.Add(ai, q.P5, q.PW)
+	}
 	s.saveQuotasLocked()
+}
+
+// 主畫面現在顯示哪一份額度
+func (s *State) QuotaShown() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.shown
 }
 
 func (s *State) GetQuota(ai string) *Quota {
@@ -331,14 +374,61 @@ type ranked struct {
 	rank  int
 }
 
+// 大家都待命、主畫面要留在 ai 時用哪一項：你正在看的優先，再來是上次顯示的那一項。
+// 同一家可能有好幾項、額度還不是同一份（Gemini 網頁和 Antigravity CLI），隨便挑的話熄燈後數字會跳成另一份
+func (s *State) idleItem(list []ranked, ai string) *ranked {
+	var best *ranked
+	better := func(a, b *Item) bool {
+		if a.Focused != b.Focused {
+			return a.Focused
+		}
+		if a.Focused && a.usedAt != b.usedAt {
+			return a.usedAt > b.usedAt // 都在看：最近用過的那項
+		}
+		return a.Key == s.lastItem[ai] && b.Key != a.Key
+	}
+	for i := range list {
+		if r := &list[i]; r.rank == 0 && r.it.AI == ai && (best == nil || better(r.it, best.it)) {
+			best = r
+		}
+	}
+	return best
+}
+
+// 同時看著兩家（Orca 的工作區、終端機）、都待命：這裡最近用過的那家。一樣近（例如都沒用過）就留在上次顯示的
+func (s *State) recentViewed(list []ranked) string {
+	ai, at := "", int64(-1)
+	for i := range list {
+		it := list[i].it
+		if it.Focused && (it.usedAt > at || it.usedAt == at && it.AI == s.lastView) {
+			ai, at = it.AI, it.usedAt
+		}
+	}
+	return ai
+}
+
 func (s *State) BuildFrame() Frame {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	nowMs := now.UnixMilli()
 
+	// 忘掉的 Claude Code 對話（quiet）只用來決定「都待命時顯示哪一家」。這裡還有別的對話時一起比誰最近用過；
+	// 只有它時不能讓主燈離開別家亮著的燈，而且要 Orca 說你真的在看那個資料夾才算（打開不相關的終端機不算）
+	live := false
+	for _, it := range s.items {
+		live = live || it.Focused && !it.quiet
+	}
+	quietSeen := false
+
 	var list []ranked
 	for _, it := range s.items {
+		if it.quiet && it.Focused && !live {
+			cp := *it
+			cp.Focused = it.here
+			it = &cp
+		}
+		quietSeen = quietSeen || it.quiet && it.Focused
 		st, since := status(it, nowMs)
 		list = append(list, ranked{it, st, since, rank(it, st, nowMs)})
 	}
@@ -375,7 +465,7 @@ func (s *State) BuildFrame() Frame {
 	// 以前看到另一家就換過去，背景有 Claude 在跑時主燈變成待命（1.19.5 修）
 	viewed := map[string]bool{}
 	for i := range list {
-		if list[i].it.Focused {
+		if list[i].it.Focused && !list[i].it.quiet {
 			viewed[list[i].it.AI] = true
 		}
 	}
@@ -390,15 +480,22 @@ func (s *State) BuildFrame() Frame {
 	// 大家都待命、你也沒在看任何 AI（切到別的程式 / 別的網站）：主畫面留在你最後看的那家。
 	// 以前照排序最後一個條件（名稱）選，app:chatgpt 排在 app:claude 前面，點到別的視窗就跳成 GPT
 	// 同時看著兩家時記螢幕顯示的那家
-	// 看著的兩家都待命：也留在上次那家。待命項目的排序是「從沒完成過的排最前面」，不擋的話 Claude 的綠燈一熄，
+	// 看著的兩家都待命：待命項目的排序是「從沒完成過的排最前面」，不擋的話 Claude 的綠燈一熄，
 	// 旁邊一個沒跑過的 Codex 對話就把主畫面搶走（終端機在前景時兩家都算正在看，很常發生）
-	if main != nil && main.rank == 0 && main.it.AI != s.lastView && viewed[main.it.AI] && viewed[s.lastView] {
+	// 看「這裡」最近用過哪家，不是留在最後看的那家（1.19.12）：中間去看了 ChatGPT 網頁再回到 Orca，要回到這裡在用的 Claude
+	// 忘掉的 Claude 對話（quiet）到這裡才一起比：上面的「跟著你看的那家」不算它，不然別的工作區的 Claude 會蓋掉眼前在跑的 Codex
+	if main != nil && main.rank == 0 && (len(viewed) > 1 || quietSeen) {
+		ai := s.recentViewed(list)
 		for i := range list {
-			if list[i].it.AI == s.lastView {
-				main = &list[i]
+			if list[i].it.AI == ai {
+				main = &list[i] // 這家裡最需要注意的一項（別的工作區在跑的）；都待命就用眼前這一項
 				break
 			}
 		}
+		if r := s.idleItem(list, ai); r != nil && main.rank == 0 {
+			main = r
+		}
+		viewed[ai] = true
 	}
 	if main != nil && viewed[main.it.AI] {
 		s.lastView = main.it.AI
@@ -410,13 +507,15 @@ func (s *State) BuildFrame() Frame {
 			}
 		}
 	}
-	if main != nil && main.rank == 0 && !main.it.Focused && s.lastView != "" && main.it.AI != s.lastView {
-		for i := range list {
-			if list[i].rank == 0 && list[i].it.AI == s.lastView {
-				main = &list[i]
-				break
-			}
+	if main != nil && main.rank == 0 {
+		ai := main.it.AI
+		if !main.it.Focused && s.lastView != "" && s.idleItem(list, s.lastView) != nil {
+			ai = s.lastView
 		}
+		main = s.idleItem(list, ai)
+	}
+	if main != nil {
+		s.lastItem[main.it.AI] = main.it.Key
 	}
 	// 主燈是 Claude App 時，畫面上的對話通常也是一個 Claude Code 對話：用它（名稱清楚、小圓點不重複）。
 	// 你看著它完成時兩項都是完成，App 那項晚 1-2 秒、排在前面；不換的話 Claude Code 那項會變成多出來的小圓點
@@ -431,9 +530,9 @@ func (s *State) BuildFrame() Frame {
 
 	_, tz := now.Zone()
 	f := Frame{AI: "none", St: "idle", Now: now.Unix(), O: [][]string{}, TZ: tz}
-	ai := ""
+	ai, qk := "", ""
 	if main != nil {
-		ai = main.it.AI
+		ai, qk = main.it.AI, main.it.quotaKey()
 		f.St = main.st
 		if f.St == "error" {
 			f.Msg = main.it.Msg
@@ -469,12 +568,13 @@ func (s *State) BuildFrame() Frame {
 			f.O = append(f.O, []string{r.it.AI, r.st})
 		}
 	} else if q := s.quota["claude"]; q != nil && now.Sub(q.T) < quotaFresh {
-		ai = "claude" // 沒有任何 AI 開著：顯示 Claude 帳號額度
+		ai, qk = "claude", "claude" // 沒有任何 AI 開著：顯示 Claude 帳號額度
 	}
 	if ai != "" {
 		f.AI = ai
 	}
-	if q := s.quota[ai]; ai != "" && q != nil && now.Sub(q.T) < quotaFresh {
+	f.quota, s.shown = qk, qk
+	if q := s.quota[qk]; ai != "" && q != nil && now.Sub(q.T) < quotaFresh {
 		p5, pw := q.P5, q.PW
 		if q.R5 != 0 && q.R5 < now.Unix() {
 			p5 = 0 // 已過重置時間
@@ -503,6 +603,9 @@ func (s *State) Snapshot() []map[string]interface{} {
 	nowMs := s.now().UnixMilli()
 	var out []map[string]interface{}
 	for _, it := range s.items {
+		if it.quiet {
+			continue
+		}
 		st, _ := status(it, nowMs)
 		out = append(out, map[string]interface{}{
 			"key": it.Key, "ai": it.AI, "st": st, "focused": it.Focused, "buttons": it.Buttons,
@@ -528,6 +631,18 @@ func (s *State) Lights() string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, " ")
+}
+
+// 有沒有要問 Orca 才知道你在不在看的對話（Claude Code / Codex），待命的也算
+func (s *State) HasCLI() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k := range s.items {
+		if strings.HasPrefix(k, "cc:") || strings.HasPrefix(k, "cx:") {
+			return true
+		}
+	}
+	return false
 }
 
 // claude.ai 用量 API 的回應 → Quota

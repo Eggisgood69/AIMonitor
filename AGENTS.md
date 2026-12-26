@@ -5,6 +5,7 @@
 - 這份給所有 AI 和開發者看：Codex、Antigravity / Gemini CLI 直接讀，Claude Code 由 `CLAUDE.md` 引用。不要另外建各家自己的複本。
 - **有 `AGENTS.local.md` 就先讀它**：個人的工作規則與喜好，只在自己電腦上、不進版控。在 git worktree 裡找不到時，讀主要工作目錄（`git worktree list` 第一個）裡的那份。
 - 這是公開專案：密碼、金鑰、email、帳號 ID、含使用者名稱的本機路徑，以及個人的喜好、習慣、用量、對話標題，都不要寫進這份、`docs/notes/` 或其他進版控的檔案。
+- **測試、註解、範例的名稱一律自己編**（例如「範例專案」「Demo」）：不要用電腦上真的專案、資料夾、客戶名稱或對話標題，實測抓到的資料也要先換掉再放進測試。
 
 ## 這是什麼
 
@@ -63,6 +64,7 @@
 
 ## 版本規則（改了就要升版）
 
+- 只改文件、註解、測試不用升版；韌體改了電腦端也要一起升（新韌體是包在 exe 裡發出去的）
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
 - 目前：AIMonitor 1.19.12、韌體 1.13.1（兩種螢幕共用版本號）

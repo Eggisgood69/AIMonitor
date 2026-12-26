@@ -53,6 +53,7 @@ const (
 	ninSelect    = 0x0400
 	ninKeySelect = 0x0401
 	mfString     = 0
+	mfGrayed     = 1
 	mfSeparator  = 0x800
 	tpmReturnCmd = 0x100
 	tpmRightBtn  = 0x2
@@ -165,18 +166,23 @@ func trayWndProc(h, msg, wp, lp uintptr) uintptr {
 
 func trayMenu() {
 	m, _, _ := procCreatePopupMenu.Call()
-	add := func(id uintptr, s string) {
+	add := func(id uintptr, s string, flags uintptr) {
 		p, _ := windows.UTF16PtrFromString(s)
-		procAppendMenu.Call(m, mfString, id, uintptr(unsafe.Pointer(p)))
+		procAppendMenu.Call(m, mfString|flags, id, uintptr(unsafe.Pointer(p)))
 	}
-	add(1, "打開設定")
-	add(2, "播放測試畫面")
-	add(3, "重新讀取額度")
+	add(1, "打開設定", 0)
+	add(2, "播放測試畫面", 0)
+	add(3, "重新讀取額度", 0)
+	var lock uintptr
+	quit := "結束程式"
+	if work.is(workFirmware) { // 燒錄中不能更新或結束程式
+		lock, quit = mfGrayed, "結束程式（正在更新螢幕韌體）"
+	}
 	if upd := updateAvailable(); upd != "" {
-		add(4, "更新到 "+upd)
+		add(4, "更新到 "+upd, lock)
 	}
 	procAppendMenu.Call(m, mfSeparator, 0, 0)
-	add(9, "結束程式")
+	add(9, quit, lock)
 	var pt struct{ X, Y int32 }
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	procSetForeground.Call(trayHwnd)
@@ -196,6 +202,10 @@ func trayMenu() {
 		showWindow()
 		wv.Navigate(restURL)
 	case 9:
+		if !work.tryQuit() { // 選單打開之後才開始燒錄
+			showWindow()
+			return
+		}
 		trayRemove()
 		wv.Terminate()
 	}

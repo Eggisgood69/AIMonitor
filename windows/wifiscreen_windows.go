@@ -81,7 +81,7 @@ func wifiLoop() {
 			}
 		}
 		settingsMu.Unlock()
-		if fwUpdating() || fwPausedPort() != "" { // 燒錄中：螢幕會重開好幾次，不要從 WiFi 插進來（更新完還要等 3 秒讓它開機）
+		if fwUpdating() || fwHeld.any() { // 燒錄中：螢幕會重開好幾次，不要從 WiFi 插進來（更新完還要等 3 秒讓它開機）
 			continue
 		}
 		for _, t := range ts {
@@ -132,7 +132,7 @@ func wifiConnect(key, wkey, ip string) {
 	// 新的 IP 不在這裡存：螢幕回 hello 後會回報（noteWifiState），那時才確定是這塊螢幕
 	res := wifiTry(ip, func() (string, []string) { return wifiLookup(key) }, func(addr string) (bool, wifiResult) {
 		// 試前一個位址、找名稱要好幾秒，這段時間可能已經插上 USB、忘記 WiFi、開始更新韌體
-		giveUp := func() bool { return usbHasID(key) || !wifiConfigured(key) || fwUpdating() || fwPausedPort() != "" }
+		giveUp := func() bool { return usbHasID(key) || !wifiConfigured(key) || fwUpdating() || fwHeld.any() }
 		if giveUp() {
 			return true, wifiStopped
 		}
@@ -203,7 +203,7 @@ func runWifiScreen(key, wkey, ip string, c net.Conn) (bool, string) {
 		if usbHasID(key) {
 			return "screen is on USB now"
 		}
-		if fwPausedPort() == port { // 經 WiFi 更新韌體：另開一條連線（ota.go），這條讓出來
+		if fwHeld.held(port) { // 經 WiFi 更新韌體：另開一條連線（ota.go），這條讓出來
 			return "firmware update"
 		}
 		serMu.Lock()

@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"math/rand"
 	"sync"
 	"testing"
@@ -29,6 +30,9 @@ type fakeROM struct {
 	resets    int
 	bootedApp bool
 	wrote     bool // 收過 FLASH_DATA
+	noMAC     bool // 讀不到晶片 MAC
+	unplugAt  int  // 收到第幾塊時 USB 被拔掉（0 = 不拔）
+	unplugged bool
 	t         *testing.T
 }
 
@@ -103,6 +107,9 @@ func (f *fakeROM) reply(op byte, val uint32, body []byte, ok bool) {
 func (f *fakeROM) Write(b []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unplugged {
+		return errors.New("device not connected")
+	}
 	if !f.inBoot {
 		return nil // 一般模式：忽略
 	}
@@ -134,10 +141,17 @@ func (f *fakeROM) Write(b []byte) error {
 				f.reply(op, 0, nil, true)
 			}
 		case cmdReadReg:
-			if binary.LittleEndian.Uint32(data) != chipDetectReg {
+			mac := macReg[detectChip(f.magic)]
+			switch reg := binary.LittleEndian.Uint32(data); {
+			case reg == chipDetectReg:
+				f.reply(op, f.magic, nil, true)
+			case mac != 0 && reg == mac:
+				f.reply(op, 0xCCDDEEFF, nil, !f.noMAC)
+			case mac != 0 && reg == mac+4:
+				f.reply(op, 0x9999AABB, nil, !f.noMAC) // 只有低 16 位元是 MAC
+			default:
 				f.t.Errorf("unexpected READ_REG %x", data)
 			}
-			f.reply(op, f.magic, nil, true)
 		case cmdSpiAttach, cmdSetParams:
 			f.reply(op, 0, nil, true)
 		case cmdChangeBaud:
@@ -157,6 +171,10 @@ func (f *fakeROM) Write(b []byte) error {
 			l := binary.LittleEndian.Uint32(data[0:])
 			seq := binary.LittleEndian.Uint32(data[4:])
 			payload := data[16:]
+			if f.unplugAt > 0 && int(seq) == f.unplugAt {
+				f.unplugged = true
+				return errors.New("device not connected")
+			}
 			ok := int(l) == len(payload) && checksum(payload) == chk && seq == f.seq
 			if f.failOnce[seq] { // 模擬一次傳輸錯誤
 				delete(f.failOnce, seq)
@@ -198,7 +216,7 @@ func TestFlashUSBJTAG(t *testing.T) {
 	rom := newFakeROM(t, true)
 	img := testImage(300*1024 + 123)
 	var last int
-	err := FlashApp(rom, true, img, func(d, total int) { last = d }, t.Logf)
+	err := FlashApp(rom, true, img, FlashGuard{}, func(d, total int) { last = d }, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +237,7 @@ func TestFlashUSBJTAG(t *testing.T) {
 
 func TestFlashEndsWithReset(t *testing.T) {
 	rom := newFakeROM(t, false)
-	if err := FlashApp(rom, false, testImage(8*1024), nil, t.Logf); err != nil {
+	if err := FlashApp(rom, false, testImage(8*1024), FlashGuard{}, nil, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	// 結束時重置一次，並放開 DTR / RTS（正常開機，不是燒錄模式）
@@ -232,7 +250,7 @@ func TestFlashCH340Fallback(t *testing.T) {
 	// 以為是內建 USB，實際是 CH340：第一種重置失敗後要自動改用另一種
 	rom := newFakeROM(t, false)
 	img := testImage(64*1024 + 7)
-	if err := FlashApp(rom, true, img, nil, t.Logf); err != nil {
+	if err := FlashApp(rom, true, img, FlashGuard{}, nil, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(rom.flash[appOffset:appOffset+len(img)], img) {
@@ -242,7 +260,7 @@ func TestFlashCH340Fallback(t *testing.T) {
 
 func TestFlashRejectsBadImage(t *testing.T) {
 	rom := newFakeROM(t, true)
-	if err := FlashApp(rom, true, []byte{1, 2, 3}, nil, nil); err == nil {
+	if err := FlashApp(rom, true, []byte{1, 2, 3}, FlashGuard{}, nil, nil); err == nil {
 		t.Fatal("expected error")
 	}
 }
@@ -252,7 +270,7 @@ func TestFlashS3(t *testing.T) {
 	rom.magic = 0x9
 	img := testImageFor(1500*1024, chipS3)                    // 比 C3 的 app 分割區大
 	copy(rom.flash[otadataOffset:], []byte{1, 0, 0, 0, 0x55}) // 經 WiFi 更新過：otadata 指到 app1
-	if err := FlashApp(rom, true, img, nil, t.Logf); err != nil {
+	if err := FlashApp(rom, true, img, FlashGuard{}, nil, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(rom.flash[appOffset:appOffset+len(img)], img) {
@@ -266,7 +284,7 @@ func TestFlashS3(t *testing.T) {
 func TestFlashC3KeepsOtadata(t *testing.T) {
 	rom := newFakeROM(t, true)
 	copy(rom.flash[otadataOffset:], []byte{1, 2, 3})
-	if err := FlashApp(rom, true, testImage(64*1024), nil, t.Logf); err != nil {
+	if err := FlashApp(rom, true, testImage(64*1024), FlashGuard{}, nil, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	if rom.flash[otadataOffset] != 1 {
@@ -282,14 +300,14 @@ func TestFlashRejectsWrongChip(t *testing.T) {
 	}{{0x1B31506F, chipS3}, {0x9, chipC3}, {0x12345678, chipC3}} {
 		rom := newFakeROM(t, true)
 		rom.magic = c.magic
-		if err := FlashApp(rom, true, testImageFor(8*1024, c.chip), nil, t.Logf); err == nil {
+		if err := FlashApp(rom, true, testImageFor(8*1024, c.chip), FlashGuard{}, nil, t.Logf); err == nil {
 			t.Fatalf("magic %x chip %d: expected error", c.magic, c.chip)
 		}
 		if rom.wrote || rom.beginOff != 0 {
 			t.Fatalf("magic %x chip %d: flash must not be touched", c.magic, c.chip)
 		}
 	}
-	if FlashApp(newFakeROM(t, true), true, testImageFor(0x140000+1, chipC3), nil, nil) == nil {
+	if FlashApp(newFakeROM(t, true), true, testImageFor(0x140000+1, chipC3), FlashGuard{}, nil, nil) == nil {
 		t.Fatal("C3 image larger than its app partition should be rejected")
 	}
 }
@@ -305,5 +323,54 @@ func TestSlipRoundTrip(t *testing.T) {
 func TestVersionLess(t *testing.T) {
 	if !versionLess("1.1.0", "1.2.0") || versionLess("1.2.0", "1.2.0") || !versionLess("", "1.0.0") || versionLess("1.10.0", "1.9.9") {
 		t.Fatal("versionLess")
+	}
+}
+
+// 寫到一半 USB 被拔掉 → 插回去重試同一塊：可以寫完；換成別塊就不能擦除
+func TestFlashRetryAfterUnplug(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		magic uint32
+		chip  int
+	}{{"c3", 0x1B31506F, chipC3}, {"s3", 0x9, chipS3}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			img := testImageFor(16*1024, c.chip)
+			rom := newFakeROM(t, true)
+			rom.magic, rom.unplugAt = c.magic, 6
+			erased := ""
+			guard := FlashGuard{OnErase: func(mac string) { erased = mac }}
+			if err := FlashApp(rom, true, img, guard, nil, t.Logf); err == nil {
+				t.Fatal("拔掉了應該失敗")
+			}
+			if erased != "ffeeddccbbaa" { // aimon.ino sendHello 的 "%04x%08lx"
+				t.Fatalf("擦除前記下的 MAC = %q", erased)
+			}
+
+			rom.unplugAt, rom.unplugged, rom.inBoot, rom.wrote, rom.in = 0, false, false, false, nil
+			before := append([]byte{}, rom.flash...)
+			wrong := FlashGuard{WantMAC: "112233445566", OnErase: func(string) { t.Error("別塊螢幕不能擦除") }}
+			if err := FlashApp(rom, true, img, wrong, nil, t.Logf); err == nil || rom.wrote || !bytes.Equal(before, rom.flash) {
+				t.Fatalf("晶片不同應該拒絕、不動 Flash：%v", err)
+			}
+			if err := FlashApp(rom, true, img, FlashGuard{WantMAC: erased}, nil, t.Logf); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(rom.flash[appOffset:appOffset+len(img)], img) || !rom.bootedApp {
+				t.Fatal("重試後韌體不完整或沒有重開機")
+			}
+		})
+	}
+}
+
+// 讀不到 MAC：一般更新照常（以前就沒有這一步），重試不行
+func TestFlashUnreadableMAC(t *testing.T) {
+	rom := newFakeROM(t, true)
+	rom.noMAC = true
+	if err := FlashApp(rom, true, testImage(8*1024), FlashGuard{WantMAC: "ffeeddccbbaa"}, nil, t.Logf); err == nil || rom.wrote {
+		t.Fatalf("無法核對時不能擦除：%v", err)
+	}
+	if err := FlashApp(rom, true, testImage(8*1024), FlashGuard{}, nil, t.Logf); err != nil {
+		t.Fatal(err)
 	}
 }

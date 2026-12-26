@@ -53,6 +53,8 @@ windows/                   Go 程式（Windows only，WebView2）
   tray_windows.go          系統匣圖示
   appupdate.go / appupdate_windows.go   電腦端新版檢查（GitHub releases/latest）與一鍵更新（下載 + SHA256 驗證；可跨平台的部分有 go test）
   flasher.go / fwupdate_windows.go  一鍵更新韌體（ESP32 ROM 燒錄協定，只寫 0x10000 的 app；先確認晶片跟韌體相符；S3 寫完再清 otadata）
+  fwtarget.go              韌體更新 / 失敗後重試要燒哪一塊螢幕（可跨平台測試）
+  fwgate.go                燒錄、程式更新、結束程式的互斥，更新中的埠保留（可跨平台測試）
   ota.go                   經 WiFi 更新 AMOLED 的韌體（協定在 docs/notes/wifi-ota.md；螢幕端 wifi.h `wifiOta`）
   fw/aimon-<hw>.bin, fw/version.txt  內建到 exe 的兩種韌體（c3 / s3a175，build.ps1 會自動更新）
 enclosure/                 3D 列印外殼（使用者自己用 SolidWorks 畫，設計中），每種螢幕一個資料夾：
@@ -82,7 +84,7 @@ extension-mac-legacy/      舊的 Chrome 擴充功能（Mac 選用，直接連 U
 
 - 韌體：`firmware/aimon/aimon.ino` 的 `FW_VERSION`。電腦端會比對 `fw/version.txt`，不同就顯示「可更新」
 - 電腦端：`windows/main_windows.go` 的 `const version`
-- 目前：AIMonitor 1.19.8、韌體 1.13.0（兩種螢幕共用版本號）
+- 目前：AIMonitor 1.19.9、韌體 1.13.0（兩種螢幕共用版本號）
 
 ## 序列埠協定（115200，每行一個 JSON）
 
@@ -138,7 +140,7 @@ WiFi（只有 AMOLED，韌體 1.11.0 起）：`{"wscan":1}` → 螢幕回 `{"wsc
 ## 違反就會壞掉的
 
 - 燒錄**不要送 FLASH_END(1)**，寫完用 `rebootToApp`；Windows 改 RTS 之後要再設一次 DTR 才會送出。少一樣螢幕都會卡在全黑。
-- 一鍵更新只燒已回應 hello 的螢幕，依 `hw` 選韌體，擦除前核對 ROM 的晶片 ID。COM 埠會變，不能當成螢幕的身分，重試前先確認是同一塊。
+- 一鍵更新只燒已回應 hello 的螢幕（唯一例外：擦到一半失敗的那塊按「再試一次」，擦除前要核對晶片 MAC），依 `hw` 選韌體，擦除前核對 ROM 的晶片 ID。COM 埠會變，不能當成螢幕的身分，重試前先確認是同一塊。
 - 1.28 吋的外環不要跟著 sprite 一起推。C3 沒有 FPU，每像素運算用整數。
 - AMOLED 直接寫螢幕的 x、y、寬、高都要是偶數，每次寫入要超過 64 位元組，不開 DMA，否則會畫壞。方向不用面板的硬體旋轉。
 - 經 `g_rotBuf` 送的區塊（`pushRect`、`redrawRect`）最多 `W × BAND_H` 個像素，大的要分段；整張畫面走 `pushFrame`，不受此限。

@@ -93,7 +93,7 @@
 
 ## 自訂動畫
 
-- AMOLED 自訂動畫（2026-11-13，韌體 1.13.0 / AIMonitor 1.17.0，PR #5 外部貢獻，anim.h / anim*.go）：主燈是 Claude 時用自己選的影片（140×114、15 fps、最長 8 秒）取代 Clawd，協定在 AGENTS.md。
+- AMOLED 自訂動畫（2026-11-13，韌體 1.13.0 / AIMonitor 1.17.0，PR #5 外部貢獻，anim.h / anim*.go）：主燈是 Claude 時用自己選的影片（140×114、15 fps、最長 8 秒）取代 Clawd，協定在 protocol.md。
   動畫比 Clawd（約 128×90）寬、往上伸進圓頂（超過額度環內緣 96 的部分不畫），螢幕保護亂跑的還是 Clawd。合併時補修的（PR 原本的問題，前兩個實測看得到）：
   (1) 傳的時候收的是原始資料、不更新 `g_lastFrameMs`，傳超過 20 秒螢幕顯示 Disconnected（實測 1.8 MB 就要 24 秒）→ `animKeepLink`；
   (2) 換回 Clawd 時 clawdTick 只清 Clawd 那塊、`av` 不在 frameKey，留下殘影 → loop 看 `animOn()` 變了就整張重畫；

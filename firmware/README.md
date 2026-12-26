@@ -1,6 +1,6 @@
 # 螢幕韌體（ESP32）
 
-給改程式的人和 AI 看的檔案說明。專案規則與序列埠協定在 [AGENTS.md](../AGENTS.md)，實作細節與踩過的坑在 [docs/notes/](../docs/notes/)。
+給改程式的人和 AI 看的檔案說明。專案規則在 [AGENTS.md](../AGENTS.md)，序列埠協定在 [docs/notes/protocol.md](../docs/notes/protocol.md)，實作細節與踩過的坑在 [docs/notes/](../docs/notes/)。
 
 | 檔案 | 做什麼 |
 |---|---|

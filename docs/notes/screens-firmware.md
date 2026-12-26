@@ -11,7 +11,7 @@
   別的板子不要亂碰（1.19.6，portrescue.go）：有人同時插著另一塊 ESP32（303A:1001，USB ID 跟螢幕一樣）沒在讀序列埠 → 每次 1 秒就寫入逾時，等不到 12 秒的跳過，連續 3 次就被重置，
   而且重置時板子從 USB 消失一下、`quietPort` 又被清掉 → 每 12 秒重置一次、共 134 次。現在沒回過 hello 的埠只救一次（可能真的是卡住的螢幕），之後每 2 分鐘連連看、不重置；回過 hello 才重新算，重置最多每 2 分鐘一次。
   `rescue` 拔掉也不清（同上原因）。`notScreens` = 一定不是螢幕的 USB ID，完全不開：3.5 吋電腦監控螢幕 1A86:5722（UsbMonitor）
-- USB 接收緩衝要設大（`Serial.setRxBufferSize`，在 begin 之前；1.28 吋 2048，AMOLED 24576，因為自訂動畫一段 16 KB，協定在 AGENTS.md）：一行畫面資料 400-600 位元組，預設 256；
+- USB 接收緩衝要設大（`Serial.setRxBufferSize`，在 begin 之前；1.28 吋 2048，AMOLED 24576，因為自訂動畫一段 16 KB，協定在 protocol.md）：一行畫面資料 400-600 位元組，預設 256；
   畫一條畫面時沒人讀 USB（韌體 1.8.2 前最重 177-220 ms，現在約 15 ms），緩衝小就會截斷那一行（舊韌體 Disconnected 的主因）。
   負荷數字寫在 AIMonitor 紀錄：`screen load`（每 10 分鐘）、`screen dropped`、`screen rebooted`
 - 螢幕顯示 Disconnected = 有收到資料但 20 秒沒解析到畫面（寫入不會失敗）：serialLoop 每 15 秒送 hello，

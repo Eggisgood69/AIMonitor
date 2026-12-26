@@ -1,6 +1,6 @@
 # 電腦端程式（Go，Windows、WebView2）
 
-給改程式的人和 AI 看的檔案說明。專案規則在 [AGENTS.md](../AGENTS.md)，實作細節與踩過的坑在 [docs/notes/](../docs/notes/)。
+給改程式的人和 AI 看的檔案說明。實作細節與踩過的坑在 [docs/notes/](../docs/notes/)。
 
 `*_windows.go` 只在 Windows 編得到；GitHub Actions（Linux）只測其他檔案，新的可測邏輯放在沒有 build tag 的檔案。`*_test.go` 是對應檔案的測試。
 

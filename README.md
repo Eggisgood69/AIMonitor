@@ -92,7 +92,15 @@
 
 ## 開發
 
-- 建置：`./build.ps1`（需要 Go 1.22+ 與 arduino-cli，詳見 [AGENTS.md](AGENTS.md)）。
+- 第一次先安裝工具（Windows，PowerShell）：
+  ```
+  winget install GoLang.Go
+  winget install ArduinoSA.CLI
+  arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  arduino-cli core install esp32:esp32@2.0.9 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+  arduino-cli lib install LovyanGFX@1.2.33 ArduinoJson@7.4.2
+  ```
+- 建置：`./build.ps1` 編譯兩種韌體與 `windows/AIMonitor.exe`；加 `-Flash COM5` 會直接燒進螢幕（先結束 AIMonitor，否則序列埠被占用）。
 - 韌體原始碼在 `firmware/aimon/`，電腦端在 `windows/`，序列埠協定寫在 [docs/notes/protocol.md](docs/notes/protocol.md)，實作細節與踩過的坑在 [docs/notes/](docs/notes/)。
 
 ## 授權

@@ -203,8 +203,8 @@ static bool g_frameReady = false;       // 外環、轉向都做好了，只等 
 // 加法混色：黑底變成光的顏色，白字加一點還是白，反鋸齒的字邊也不會出現黑邊。光的顏色是主燈那家 AI 的品牌色。
 // 螢幕保護時不亮（Clawd 亂跑用的是另一張底圖，整張送出會留下殘影）
 #define VG_BINS 48                        // 圓心到光的邊緣分幾格
-#define VG_STEPS 128                      // 光的強度分幾階（0 = 沒有光）；32 階時慢慢淡掉看得到一階一階跳（使用者說太卡）
-static const float VG_MAX = 0.85f;        // 最大聲時圓心的亮度：品牌色的 85%（22%、45%、65% 時使用者都覺得太暗）
+#define VG_STEPS 128                      // 光的強度分幾階（0 = 沒有光）；32 階時慢慢淡掉看得到一階一階跳，看起來卡
+static const float VG_MAX = 0.85f;        // 最大聲時圓心的亮度：品牌色的 85%（22%、45%、65% 都太暗）
 static uint8_t g_vgQ = 0;                 // 畫面上現在的光強度（0-VG_STEPS）
 static uint8_t g_vgAdd[VG_BINS + 1][3];   // 每格距離要加的 R / G / B（0-255）；最後一格 = 0
 static uint16_t g_vgBlk[VG_BINS + 1][16]; // 黑底的像素加上光後的顏色（位元組對調的 RGB565），依 Bayer 位置；背景大多是黑的，直接查表
@@ -278,7 +278,7 @@ static inline uint16_t vgAddPx(uint16_t p, int x, int y) {
 // 音量平滑，兩條包絡取大的：
 //  - 快的（變亮 VG_RISE_S、變暗 VG_FAST_FALL_S）跟著每個字的音量起伏，看起來才「跟嘴」
 //  - 慢的記住剛才講話的音量，停 VG_HOLD_MS 後以 VG_FALL_S 淡掉，只用它的 VG_TAIL 倍當底：講完不會一下子全暗
-// 調過的：原本只有一條、350 ms 就暗 → 使用者覺得消失太快；停 0.4 秒 + 1.2 秒淡掉 → 反應慢；
+// 調過的：原本只有一條、350 ms 就暗 → 消失太快；停 0.4 秒 + 1.2 秒淡掉 → 反應慢；
 // 停 0.2 秒 + 0.6 秒 → 字與字之間不會變暗，「沒有很跟嘴」；改成兩條、底 45%、停 0.2 秒 + 0.6 秒 → 講完消失太快；
 // 快的那條 20 ms 亮 / 80 ms 暗 → 講話時光一直閃；停 0.4 秒 + 1 秒 → 消失還是太快
 static const float VG_RISE_S = 0.05f;
@@ -883,7 +883,7 @@ static void pushRect(const uint16_t* src, int stride, int x, int y, int w, int h
 static void pushFbRect(int x, int y, int w, int h) { pushRect(g_fb + y * W + x, W, x, y, w, h); }
 
 // 說話光暈只變了亮度：只重送中間光照得到的圓（舊的範圍 ∪ 新的範圍，小聲時光會縮小，舊的那圈要蓋回原樣）。
-// 以前一段算一段送（22-35 ms，沒對準 TE），送的途中面板掃過去，上面新、下面舊的亮度 → 講話時看得到撕裂（使用者回報）。
+// 以前一段算一段送（22-35 ms，沒對準 TE），送的途中面板掃過去，上面新、下面舊的亮度 → 講話時看得到撕裂。
 // 現在分兩步：先把整塊加光、轉向後寫進 g_fbRot（面板座標，不送），再照掃描線的位置一口氣送出（時機見 vgPushGlow）。
 // 外環、其他地方不動，也不用整張準備
 static void vgComposeGlow(int r) {        // 看到的畫面上半徑 r 的圓 → g_fbRot（面板座標）
@@ -1139,7 +1139,7 @@ static void genTick(uint32_t now, bool force) {
 // 每一步只重畫環上變化的那一小段（整個畫面重畫一條的方式）與數字。看不到時（其他頁、螢幕保護）直接跳到新值
 static uint32_t g_sceneMs = 0;
 static void sceneDraw() { drawScene(g_sceneMs); }
-static const uint32_t GAUGE_ANIM_MS = 3000;   // 額度變動的動畫多久（使用者覺得 1 秒太快、一閃就沒了；2 秒後又試 3 秒）
+static const uint32_t GAUGE_ANIM_MS = 3000;   // 額度變動的動畫多久（1 秒太快、一閃就沒了；2 秒後又改 3 秒）
 static void gaugeTick(uint32_t now) {
   static uint32_t last = 0;
   if (now - last < 33) return;
@@ -1409,7 +1409,7 @@ void loop() {
   imuTick(now);
   // 換頁、轉向、進出螢幕保護、切換 AI：開始淡出，整個重畫（重畫到一半的那張可能還是舊畫面）。
   // 切換 AI 以前直接整張送，看得到撕裂（快速切換視窗時）→ 也淡出淡入。
-  // 淡入的同時從上一家的額度捲到這一家的（使用者喜歡這個效果；淡出時不走，淡入一開始就走）
+  // 淡入的同時從上一家的額度捲到這一家的（淡出時不走，淡入一開始就走）
   {
     static int lastPage = -1, lastRot = 0, lastBrand = 0;
     static bool lastSaver = false;

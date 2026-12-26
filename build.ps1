@@ -5,7 +5,7 @@
 #   ./build.ps1 -AppOnly     只編譯電腦端程式
 #   ./build.ps1 -Release     發版：從已 commit、已 push 的程式碼重新編 AIMonitor.exe，連同 SHA256 與兩個完整韌體（第一次燒錄用）
 #                            上傳成 GitHub Release v<版本>（AIMonitor 會檢查這裡的最新版、提示使用者更新）。
-#                            exe 不進版控，只放在 Release。只在使用者同意發版後執行，不會自動跑
+#                            exe 不進版控，只放在 Release。要發版時才執行，不會自動跑
 #   ./build.ps1 -Release -Notes "這版改了什麼"   Release 說明（預設用最後一個 commit 的訊息）
 param([string]$Flash = "", [string]$Board = "", [switch]$AppOnly, [switch]$Release, [string]$Notes = "")
 $ErrorActionPreference = 'Stop'

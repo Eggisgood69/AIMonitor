@@ -47,6 +47,9 @@ const (
 	chipS3        = 9
 )
 
+// 晶片 MAC 在 eFuse 的位址（低 32 位元，+4 是高 16 位元），同 esptool 的 MAC_EFUSE_REG
+var macReg = map[int]uint32{chipC3: 0x60008844, chipS3: 0x60007044}
+
 var chipNames = map[int]string{chipC3: "ESP32-C3", chipS3: "ESP32-S3"}
 
 // 各晶片 app 分割區大小（build.ps1 用的分割表：C3 預設 4MB、S3 app3M_fat9M_16MB）
@@ -252,10 +255,29 @@ func (e *esp) connect(usbJTAG bool) error {
 	return last
 }
 
+// 讀晶片 MAC，格式跟韌體 hello 的 id 一樣（aimon.ino 直接印 ESP.getEfuseMac()，所以位元組順序跟一般寫法相反）
+func (e *esp) readMAC(chip int) (string, error) {
+	lo, _, err := e.command(cmdReadReg, le32(macReg[chip]), 0, time.Second)
+	if err != nil {
+		return "", err
+	}
+	hi, _, err := e.command(cmdReadReg, le32(macReg[chip]+4), 0, time.Second)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString([]byte{byte(lo), byte(lo >> 8), byte(lo >> 16), byte(lo >> 24), byte(hi), byte(hi >> 8)}), nil
+}
+
 type FlashProgress func(done, total int)
 
+// 擦除前的最後一關
+type FlashGuard struct {
+	WantMAC string           // 只能燒這塊晶片（重試沒回 hello 的螢幕時用）；空白 = 不核對
+	OnErase func(mac string) // 馬上要擦除了：之後失敗的話螢幕可能開不了機。mac 空白 = 讀不到
+}
+
 // FlashApp：把 image 寫入 0x10000 並驗證，完成後重新開機
-func FlashApp(p flashPort, usbJTAG bool, image []byte, progress FlashProgress, logf func(string, ...interface{})) (err error) {
+func FlashApp(p flashPort, usbJTAG bool, image []byte, guard FlashGuard, progress FlashProgress, logf func(string, ...interface{})) (err error) {
 	defer func() {
 		if err != nil { // 失敗時也把晶片重新開機回一般模式，螢幕不會停在空白
 			rebootToApp(p, usbJTAG)
@@ -289,6 +311,18 @@ func FlashApp(p flashPort, usbJTAG bool, image []byte, progress FlashProgress, l
 		return fmt.Errorf("無法辨識螢幕的晶片（0x%08X）", magic)
 	}
 
+	mac, merr := e.readMAC(chip)
+	if merr != nil {
+		mac = ""
+		logf("flash: cannot read chip MAC: %v", merr)
+	}
+	if guard.WantMAC != "" && mac != guard.WantMAC {
+		if mac == "" {
+			return fmt.Errorf("讀不到晶片 ID，無法確認是不是同一塊螢幕：%w", merr)
+		}
+		return errors.New("這不是剛才更新失敗的那塊螢幕，請接回那一塊再試")
+	}
+
 	// 提高速度（內建 USB 不受影響；CH340 會變快）
 	if !usbJTAG {
 		if err := e.check(cmdChangeBaud, le32(460800, 0), time.Second); err == nil {
@@ -311,6 +345,9 @@ func FlashApp(p flashPort, usbJTAG bool, image []byte, progress FlashProgress, l
 	eraseSize := uint32(blocks * flashBlockSize)
 	// 擦除時間跟大小有關：每 MB 給 10 秒，最少 15 秒
 	eraseTimeout := time.Duration(15+int(eraseSize)/(1024*1024)*10) * time.Second
+	if guard.OnErase != nil {
+		guard.OnErase(mac)
+	}
 	if err := e.check(cmdFlashBegin, le32(eraseSize, uint32(blocks), flashBlockSize, appOffset, 0), eraseTimeout); err != nil {
 		return fmt.Errorf("開始寫入：%w", err)
 	}
@@ -341,9 +378,9 @@ func FlashApp(p flashPort, usbJTAG bool, image []byte, progress FlashProgress, l
 	}
 	copy(padded, image)
 	want := md5.Sum(padded)
-	_, body, merr := e.command(cmdSpiFlashMD5, le32(appOffset, uint32(len(padded)), 0, 0), 0, 30*time.Second)
-	if merr != nil {
-		return fmt.Errorf("驗證：%w", merr)
+	_, body, err := e.command(cmdSpiFlashMD5, le32(appOffset, uint32(len(padded)), 0, 0), 0, 30*time.Second)
+	if err != nil {
+		return fmt.Errorf("驗證：%w", err)
 	}
 	got := strings.ToLower(strings.TrimSpace(string(body)))
 	if len(body) == 16 {

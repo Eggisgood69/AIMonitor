@@ -134,6 +134,13 @@ func startAppUpdate() {
 		updMu.Unlock()
 		return
 	}
+	if !work.begin(workApp) { // 新版啟動後會把這個程式結束掉，燒錄中不能換
+		if work.is(workFirmware) {
+			updErr, updMsg = "正在更新螢幕韌體，請等它完成後再試", ""
+		}
+		updMu.Unlock()
+		return
+	}
 	ri := *updLatest
 	updRunning, updProgress, updMsg, updErr = true, 0, "下載中…", ""
 	updMu.Unlock()
@@ -144,6 +151,7 @@ func startAppUpdate() {
 		if err != nil {
 			updErr, updMsg = err.Error(), ""
 			logf("app update to %s failed: %v", ri.Version, err)
+			work.end(workApp)
 		}
 		updMu.Unlock()
 	}()
@@ -183,6 +191,7 @@ func doAppUpdate(ri ReleaseInfo) error {
 			logf("app update: new version did not take over")
 		}
 		updMu.Unlock()
+		work.end(workApp)
 	}()
 	return nil
 }

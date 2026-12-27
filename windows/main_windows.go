@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.12"
+const version = "1.19.13"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -1179,9 +1179,8 @@ func onCmd(cmd string) string {
 		showProvider("chatgpt")
 	case "login:gemini":
 		showProvider("gemini")
-	case "poll:all":
-		pollUsage()
-		pollProviders("")
+	case "refresh":
+		go refreshAll()
 	default:
 		if strings.HasPrefix(cmd, "bri:") {
 			if n, err := strconv.Atoi(strings.TrimPrefix(cmd, "bri:")); err == nil && n >= 5 && n <= 255 {
@@ -1342,7 +1341,7 @@ func uiStatusJSON() string {
 		"items": state.Snapshot(), "frame": lf, "autostart": autostartEnabled(),
 		"monitor": md, "usageErr": ue, "usageTmp": ut, "saverMin": saverMin(), "saverSec": saverSec(), "brightness": brightness(), "remindAt": int(remindThreshold()), "today": statsToday(), "week": statsWeek(), "claudeCode": claudeCodeStatus(), "rotation": rotation(), "autoRot": autoRot(), "led": ledPct(),
 		"providers": providersStatus(), "firmware": firmwareStatus(), "appUpdate": appUpdateStatus(), "extension": extensionStatus(),
-		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(), "usageSources": srcs,
+		"wifi": wifiStatusList(), "anim": animStatus(), "chatSync": claudeChats.Status(), "usageSources": srcs, "agy": agyStatus(), "refresh": refresh.view(time.Now(), quotaReadAt),
 	})
 	return string(b)
 }

@@ -117,7 +117,8 @@
         if (en) md = [0, "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(en[1].slice(0, 3).toLowerCase()) / 3 + 1, en[2]];
       }
       if (md) { d.setMonth(+md[1] - 1, +md[2]); if (d < now - 86400000) d.setFullYear(d.getFullYear() + 1); }
-      else if (/明天|tomorrow/i.test(s) || d < now) d.setDate(d.getDate() + 1);
+      // 剛過 5 分鐘內：頁面還沒換成新的時窗，不是明天（以前那幾分鐘會寫成「明天 21:55 重置」）
+      else if (/明天|tomorrow/i.test(s) || d < now - 5 * 60000) d.setDate(d.getDate() + 1);
       return Math.floor(d.getTime() / 1000);
     }
 

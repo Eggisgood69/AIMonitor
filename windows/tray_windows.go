@@ -172,7 +172,7 @@ func trayMenu() {
 	}
 	add(1, "打開設定", 0)
 	add(2, "播放測試畫面", 0)
-	add(3, "重新讀取額度", 0)
+	add(3, "重新整理額度", 0)
 	var lock uintptr
 	quit := "結束程式"
 	if work.is(workFirmware) { // 燒錄中不能更新或結束程式
@@ -196,7 +196,7 @@ func trayMenu() {
 	case 2:
 		playDemo()
 	case 3:
-		go func() { pollUsage(); pollProviders("") }()
+		go refreshAll()
 	case 4: // 打開設定視窗看進度（失敗原因也顯示在那裡）
 		startAppUpdate()
 		showWindow()

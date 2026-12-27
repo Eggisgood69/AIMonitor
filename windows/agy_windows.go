@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -92,17 +93,40 @@ func runAgyUsage() (Quota, error) {
 	return parseAgyUsage(out)
 }
 
-// 主畫面是 Antigravity CLI 時定時重讀；沒在用它的人完全不會跑。做完一輪另外會重讀（afterScan）
+// 裝了、而且用過（有對話紀錄）。只裝沒用過的可能還沒登入，不去執行它
+func agyUsed() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", "conversations"))
+	return err == nil && st.IsDir() && agyPath() != ""
+}
+
+// 主畫面是 Antigravity CLI、或設定視窗開著（要顯示它的額度）時定時重讀；沒在用它的人完全不會跑。做完一輪另外會重讀（afterScan）
 func agyLoop() {
 	for range time.Tick(5 * time.Second) {
-		if state.QuotaShown() != quotaAgy {
+		shown := state.QuotaShown() == quotaAgy
+		if !shown && !windowVisible() {
 			continue
 		}
 		agyMu.Lock()
 		due := time.Since(agyTried) >= agyEvery
 		agyMu.Unlock()
-		if due {
+		if due && (shown || agyUsed()) {
 			readAgyQuota()
 		}
 	}
+}
+
+// 設定視窗用：沒讀到過、或讀不到又太舊了就是 nil（那一行不顯示）
+func agyStatus() interface{} {
+	q := state.GetQuota(quotaAgy)
+	if q == nil {
+		return nil
+	}
+	if time.Since(q.T) >= quotaFresh { // 視窗剛打開：幾秒內 agyLoop 會重讀
+		return nil
+	}
+	return map[string]interface{}{"p5": q.P5, "pw": q.PW, "r5": q.R5, "rw": q.RW}
 }

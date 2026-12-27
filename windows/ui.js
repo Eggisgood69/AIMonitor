@@ -181,7 +181,12 @@
   .tabs button:hover { color:var(--fg); }
   #theme { margin-left:auto; padding:6px; }
   #theme svg { display:block; width:17px; height:17px; }
-  #hero { display:flex; align-items:center; gap:8px; color:var(--mut); font-size:13px; padding:4px 0 12px; }
+  #top { display:flex; align-items:center; gap:12px; font-size:13px; padding:4px 0 12px; }
+  #hero { display:flex; align-items:center; gap:8px; color:var(--mut); flex:1; min-width:0; }
+  #reft { color:var(--mut); }
+  #ref { border:0; padding:0; background:transparent; }
+  #ref.busy { color:var(--mut); text-decoration:none; cursor:default; }
+  .agy { margin-top:14px; } .agy.one .q { grid-column:1/-1; }
   #hero svg { width:17px; height:17px; }
   #hero strong { color:var(--fg); }
   .quota { margin:0; }
@@ -200,7 +205,7 @@
   .ql, .qt { font-size:12.5px; color:var(--mut); }
   .qt { grid-area:3/1/4/3; }
   .q .bar { grid-area:2/1/3/3; }
-  .qp { text-align:right; font-size:20px; font-weight:600; line-height:1.2; }
+  .qp { text-align:right; white-space:nowrap; font-size:20px; font-weight:600; line-height:1.2; }
   .wk:not(.high) .bar i { opacity:.65; }
   .high .qp { color:var(--red); }
   .quota .v { overflow-wrap:anywhere; }
@@ -233,7 +238,7 @@
     .as { grid-column:3; text-align:right; }
   }
 </style></head>
-<body><main><nav class="tabs"><button data-tab="status">狀態</button><button data-tab="stats">統計</button><button data-tab="wifi">WiFi</button><button data-tab="settings">設定</button><button id="theme"></button></nav><div id="upd"></div><section data-pane="status"><div id="hero"></div><div class="card quota"><div class="row"><div class="identity"><div class="k ai">${LOGOS.claude}<span class="an">Claude</span></div><div class="lamp3" data-as="claude"></div></div><div class="v" id="quota"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.chatgpt}<span class="an">ChatGPT</span></div><div class="lamp3" data-as="chatgpt"></div></div><div class="v" id="q_chatgpt"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.gemini}<span class="an">Gemini</span></div><div class="lamp3" data-as="gemini"></div></div><div class="v" id="q_gemini"></div></div></div><div class="card"><div class="row"><div class="k">螢幕</div><div class="v" id="serial"></div></div><div class="row"><div class="k">韌體</div><div class="v" id="fw"></div></div></div><div class="card items" id="items"></div></section><section data-pane="stats"><div class="card" id="stats"></div><div class="card" id="usrc" style="display:none"></div>
+<body><main><nav class="tabs"><button data-tab="status">狀態</button><button data-tab="stats">統計</button><button data-tab="wifi">WiFi</button><button data-tab="settings">設定</button><button id="theme"></button></nav><div id="upd"></div><section data-pane="status"><div id="top"><div id="hero"></div><div id="reft" role="status"></div><button id="ref" class="lk" data-cmd="refresh">重新整理</button></div><div class="card quota"><div class="row"><div class="identity"><div class="k ai">${LOGOS.claude}<span class="an">Claude</span></div><div class="lamp3" data-as="claude"></div></div><div class="v" id="quota"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.chatgpt}<span class="an">ChatGPT</span></div><div class="lamp3" data-as="chatgpt"></div></div><div class="v" id="q_chatgpt"></div></div><div class="row"><div class="identity"><div class="k ai">${LOGOS.gemini}<span class="an">Gemini</span></div><div class="lamp3" data-as="gemini"></div></div><div class="v" id="q_gemini"></div></div></div><div class="card"><div class="row"><div class="k">螢幕</div><div class="v" id="serial"></div></div><div class="row"><div class="k">韌體</div><div class="v" id="fw"></div></div></div><div class="card items" id="items"></div></section><section data-pane="stats"><div class="card" id="stats"></div><div class="card" id="usrc" style="display:none"></div>
   <div class="card" id="qcard"><h2>額度變化</h2><div class="qbar"><div class="seg" id="qai"></div><div class="seg"><button data-qd="1">24 小時</button><button data-qd="7">7 天</button></div></div><div class="qleg" id="qleg"></div><div id="qplot"></div></div></section>
   <section data-pane="wifi"><div id="wifibox"></div><div class="note">連上後螢幕接充電器也能顯示，要跟電腦在同一個網路。只支援 2.4 GHz；麥克風要插 USB。</div></section>
   <section data-pane="settings">
@@ -410,6 +415,7 @@
         : `<span class="dot" style="background:var(--red)"></span>未偵測到<div class="hint">用 USB 線插上螢幕即可，會自動連線。若燒錄工具或 Chrome 擴充功能正在使用序列埠，請先關閉。</div>`;
 
     renderHero(s);
+    renderRefresh(s.refresh || {});
 
     const q = s.quota;
     if (s.login === "out") {
@@ -455,12 +461,16 @@
       } else if (p.err) {
         el.innerHTML = `<span class="dot" style="background:var(--red)"></span>${H(p.err)}
           <details><summary>詳細資訊（截圖給開發者）</summary><code>${(p.diag || "").replace(/[<&]/g, "")}</code></details>
-          <div class="btns" style="margin-top:8px"><button data-cmd="poll:all">重新讀取</button><button data-cmd="login:${ai}">開啟 ${name}</button></div>`;
+          <div class="btns" style="margin-top:8px"><button data-cmd="refresh">重新讀取</button><button data-cmd="login:${ai}">開啟 ${name}</button></div>`;
       } else {
         el.innerHTML = `<span class="muted">${p.login === "in" ? "讀取中…" : "檢查登入狀態中…"}</span>
           <div class="btns" style="margin-top:8px"><button data-cmd="login:${ai}">登入 / 開啟 ${name}</button></div>`;
       }
     }
+
+    // Antigravity 的額度跟 Gemini 網頁是兩份：讀得到才多一行
+    const ag = s.agy;
+    if (ag) $("q_gemini").insertAdjacentHTML("beforeend", `<div class="agy${ag.p5 >= 0 ? "" : " one"}">${quotaBlock("gemini", "Antigravity 5 小時", ag.p5, ag.r5, "Antigravity 本週", ag.pw, ag.rw)}</div>`);
 
     // 螢幕韌體（每個螢幕一行）
     const fw = s.firmware || {};
@@ -578,6 +588,15 @@
       const a = e.dataset.as, st = states[a];
       e.innerHTML = `<span class="dot ${st || "off"}" style="${st ? "background:" + (COL[st] || "var(--mut)") : ""}"></span><span class="as">${st ? ST[st] || H(st) : "未偵測到"}</span>`;
     }
+  }
+
+  // 「重新整理」：讀取中、讀完了直接寫在按鈕上（不藏按鈕，鍵盤焦點才不會不見；這時再按程式會忽略），沒讀到的寫在左邊
+  function renderRefresh(r) {
+    const b = document.getElementById("ref"), msg = document.getElementById("reft");
+    const set = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+    set(b, r.running ? "讀取中…" : r.ok ? "已更新" : "重新整理");
+    b.classList.toggle("busy", !!(r.running || r.ok));
+    set(msg, r.err || "");
   }
 
   // 網頁版擴充功能：開關、連線狀態、沒裝時的安裝步驟

@@ -19,6 +19,7 @@
 | `wifi.go` / `wifiscreen_windows.go` | 螢幕的 WiFi：設定指令（wscan / wifi / wforget）、沒插 USB 時用 TCP 連到螢幕（跟 USB 共用 serveScreen） |
 | `codex.go` | Codex 對話紀錄（~/.codex/sessions 的 rollout-*.jsonl）→ cx:<id> 項目，跟 ChatGPT App 畫面項目配對去重 |
 | `orca.go` / `orca_windows.go` | Orca（不是每個人都用）：問它你正在看哪個工作區、裡面的 Google CLI（Antigravity / Gemini CLI）狀態 |
+| `refresh.go` / `refresh_windows.go` | 設定視窗「重新整理」：馬上重讀每一份額度、重送畫面，並回報讀到了沒 |
 | `agy.go` / `agy_windows.go` | Antigravity CLI 的額度（`agy usage --json`；跟 Gemini 網頁是兩份，`Item.quota` 決定主畫面看哪份） |
 | `stall.go` | 偵測程式（monitor.ps1）太久沒輸出就重開 |
 | `portrescue.go` | 哪些序列埠不碰、卡住時要不要自動重置（可跨平台測試） |

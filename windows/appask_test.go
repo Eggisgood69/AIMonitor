@@ -128,3 +128,47 @@ func TestClaudeCodeAskDismissed(t *testing.T) {
 	asks.gone["toolu_01CCCCCCCC"] = true
 	want("review")
 }
+
+// 新版 App（沒有 wrap_up，看對話檔）：按叉叉一樣熄，重開後不再亮，下一輪照樣亮
+func TestAppBoxDismissed(t *testing.T) {
+	r := newBoxRig(t, "claude-desktop")
+	asks := &fakeAsks{gone: map[string]bool{}}
+	r.c.appAsks = asks
+	r.c.store = filepath.Join(t.TempDir(), "cc.json")
+	r.hook("Stop")
+	r.box[abID] = true
+	r.c.PollDismissed()
+	r.want("在等你", "review")
+	r.c.PollDismissed()
+	r.want("還沒按叉叉", "review")
+	asks.gone["uuid-of-answer"] = true
+	r.c.PollDismissed()
+	r.want("按了叉叉", "idle")
+
+	c := NewClaudeCode()
+	c.now, c.appBox = r.c.now, r.box
+	c.Load(r.c.store)
+	r.c, r.s = c, NewState()
+	r.s.now = c.now
+	r.want("重開後不再亮", "idle")
+	r.hook("UserPromptSubmit")
+	r.now = r.now.Add(10 * time.Second)
+	r.hook("Stop")
+	r.want("下一輪又在等你", "review")
+}
+
+func TestAppBoxAskUUID(t *testing.T) {
+	dir := t.TempDir()
+	a := NewAppBox(dir)
+	abWrite(t, dir, "local_1.json", abID, abT0, abAsk)
+	a.Poll([]string{abID})
+	if g := a.AskUUID(abID); g != "u2" {
+		t.Errorf("在等你的那則回答：%q", g)
+	}
+	abWrite(t, dir, "local_2.json", abID, abT0+1, abDone)
+	a.Refresh()
+	a.Poll([]string{abID})
+	if g := a.AskUUID(abID) + a.AskUUID("") + a.AskUUID("other"); g != "" {
+		t.Errorf("沒在等你：%q", g)
+	}
+}

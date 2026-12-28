@@ -90,7 +90,7 @@ func (r *ldbReader) Get(dir string) (val []byte, found, db bool, err error) {
 }
 
 func (r *ldbReader) file(p string, isLog bool) (ldbHit, error) {
-	f, err := os.Open(p)
+	f, err := openShared(p)
 	if err != nil {
 		return ldbHit{}, err
 	}

@@ -41,10 +41,11 @@ type Item struct {
 	// 第一次出現就已經完成，但來源確定是這次執行期間才發生、還沒回報過的完成（Codex 舊對話在兩次掃描之間開始又完成）：
 	// 照樣亮燈、算統計。沒有這個的話第一次出現的完成一律當成程式剛啟動時看到的舊狀態
 	freshFin  bool
-	seen      bool  // 來源確定你已經看過這次完成（按叉叉收掉方塊）：不亮綠燈
 	pairedFin int64 // app:claude：這次完成已經併到對應的 Claude Code 對話
 	// Claude Code 對話確定是在 Orca 裡跑的：不會是 Claude App 畫面上的那個，不跟 app:claude 配對
 	notInApp bool
+	told     bool   // 這次完成已經用黃燈提醒過你（Claude App 在等你回答），或你標過已讀：不亮綠燈
+	hold     bool   // 剛做完，還不知道該亮綠燈還是黃燈：畫面先不換（只影響顯示，統計和配對照真正的完成時間）
 	usedAt   int64  // 最近一次在用的時間（開始、完成、還在跑）；來源可以先給一個
 	here     bool   // 確定你正在看這個資料夾（問過 Orca），不是只知道終端機在前景；只有 quiet 用
 	quiet    bool   // 忘掉的 Claude Code 對話，只記得你在這個資料夾用過 Claude：不亮燈、不列在設定視窗
@@ -227,7 +228,7 @@ func (s *State) ApplyScan(list []Item) (finished []string) {
 				it.doneUntil = forever // 背景完成：等你切回去看（或長按 BOOT）才熄
 			}
 		}
-		if it.Gen || it.seen {
+		if it.Gen || it.told {
 			it.doneUntil = 0
 		}
 		// 切回來看了：綠燈再亮 8 秒就熄
@@ -260,10 +261,16 @@ func (s *State) matchClaudeApp() {
 		return
 	}
 	for k, it := range s.items {
-		if !strings.HasPrefix(k, "cc:") || it.notInApp || it.doneUntil != forever || it.FinishedAt == 0 {
+		if !strings.HasPrefix(k, "cc:") || it.notInApp || it.doneUntil != forever && !it.told || it.FinishedAt == 0 {
 			continue
 		}
 		if d := it.FinishedAt - app.FinishedAt; d <= -ccSeenWindow.Milliseconds() || d >= ccSeenWindow.Milliseconds() {
+			continue
+		}
+		if it.told { // 已經用黃燈提醒過或標過已讀：App 那項（可能晚幾秒才看到停止鈕消失）也不要亮綠燈
+			if !app.Failed {
+				app.doneUntil, app.pairedFin = 0, app.FinishedAt
+			}
 			continue
 		}
 		if app.Focused {
@@ -355,7 +362,7 @@ func status(it *Item, nowMs int64) (string, int64) {
 	switch {
 	case it.Review:
 		return "review", it.ReviewSince
-	case it.Gen:
+	case it.Gen || it.hold:
 		return "working", it.GenSince
 	case it.FinishedAt != 0 && nowMs < it.doneUntil && it.Failed:
 		return "error", it.FinishedAt

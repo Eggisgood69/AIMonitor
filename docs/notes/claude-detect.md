@@ -1,6 +1,6 @@
 # Claude App 與 Claude Code 的偵測
 
-改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`appask.go`、`monitor.ps1` 裡 Claude 的部分前先讀。
+改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`appbox.go`、`appask.go`、`monitor.ps1` 裡 Claude 的部分前先讀。
 
 ## Claude Code hooks
 
@@ -13,12 +13,25 @@
   App 自動叫醒的一輪（別的工作階段回報、背景工作結束、工作階段之間傳訊息）也會送 UserPromptSubmit，但不是你回答了：
   `prompt` 拿掉開頭的 `<system-reminder>` 後是空的，或以 `<side-sessions-event>` / `<cross-session-message` / `<task-notification>` / `[SYSTEM NOTIFICATION` 開頭（`ccAutoPrompt`）→
   還在等你回覆的問題保留（AskAfter），那一輪結束時亮回黃燈；那一輪的 wrap_up 換掉方塊就照新的。紀錄裡這種 UserPromptSubmit 標 `(auto)`（2026-11-07 實測）
-- 「下一步」方塊按右上角叉叉（1.19.14，appask.go / leveldb.go）：hooks 沒有任何事件（官方 hooks 文件的事件表裡也沒有），但 App 會把收掉的方塊記在 localStorage
+- **新版 Claude App（20.5529，2026-12-26 起）沒有 wrap_up 工具了**，做完後的「下一步」方塊由 App 自己產生，hooks 只有一般的 Stop
+  → 看 App 的對話檔 `%LOCALAPPDATA%\Claude-Data\claude_*\claude-code-sessions\<…>\<…>\local_*.json`（appbox.go，1.19.14，2026-12-28 實測）：
+  `cliSessionId` = hooks 的 session_id；`postTurnSummary.asks_user` 是 true（而且 `summarizes_uuid` = `lastAssistantUuid`）= 在等你回答 → 亮黃燈。wrap_up 的判斷留著給舊版用。
+  - 同一個檔的 `answerBox`（方塊的文字和按鈕）不能當訊號：比 Stop 晚 1.5～3 秒才寫，而且你送出下一則後還留著，那一輪做完才清掉。
+  - `asks_user` 比 Stop 事件晚 40～60 ms 才寫（一句話就問、用過工具才問都一樣）→ 做完 0.4 秒後才換燈（`boxSettle`，App 的對話和還不知道在哪跑的對話），不然會先閃一下綠燈。
+    **只能延後畫面**（`Item.hold`）：第一版改成回報「還在生成、完成時間是上一次的」，同一次完成會算兩次或漏算、秒數多算（發版前檢查時抓到）。
+  - 怎麼知道是 App 的對話：對話檔裡有這個 ID 就是。只靠紀錄檔的 entrypoint 的話，第一輪一兩秒就做完時要晚 5 秒才知道。
+  - 黃燈只疊加在 `Items()` 的結果上，不改 `s.Review`：15 分鐘沒動靜照樣移除、完成次數不變。黃燈熄了不接著亮綠燈（`BoxFin`），標為已讀後不再亮（`SeenFin`）。
+    App 畫面那一項（`app:claude`）常晚 1～2 秒才完成，`matchClaudeApp` 也要一起熄（`Item.told`），不然黃燈旁邊多一顆綠點、黃燈熄了又亮綠燈。
+  - 對話檔的 `lastTurnEdgeAt` 要不早於這一輪開始（`PromptAt`，沒有就用 `GenSince`）；同一個 ID 有兩個檔、一樣新但說法不同時不亮。
+  - 讀不出來先留著上次的結果 3 秒（App 可能寫到一半），之後就不算；找不到檔案或格式變了就跟以前一樣亮綠燈。檔案裡有對話內容、路徑裡有帳號的 ID，都不要寫進紀錄。
+- 「下一步」方塊按右上角叉叉（1.19.15，appask.go / leveldb.go）：hooks 沒有任何事件（官方 hooks 文件的事件表裡也沒有），但 App 會把收掉的方塊記在 localStorage
   `epitaxy.dismissedTurnReceipts`（網站 `https://claude.ai`，內容含那次 wrap_up 的 `tool_use_id`）→ 方塊在等你時每次掃描看一次，找到 id 就熄黃燈、也不亮綠燈（`SeenFin`）。
   key 的名稱與內容來自別的專案在 macOS App 18.57950.2 的發現（github.com/gityeop/CodexMate/pull/2），**Windows 還沒實測**；資料夾位置（`claudeAppStorageDirs`）是照網路上的說明列的，也還沒實測。
   LevelDB 讀取用真的 Chromium 159（Linux）驗證過，開著寫入時、重開整理成 .ldb 後都讀得到；Chromium 約 5 秒才寫進檔案，所以熄燈會晚幾秒。
   讀不到 / 格式變了 = 當作沒收掉，黃燈照舊。看 AIMonitor 紀錄的 `claude app dismissed boxes: stores=… receipts=… unreadable=…`：
   stores=0 = 找不到 App 的資料夾；receipts=0 = 找到了但沒有這個 key（從沒按過叉叉，或 App 改了名稱）
+  新版 App（20.5529 起，沒有 wrap_up）改用 App 自己的 ID 比對：在等你的那則回答的 `lastAssistantUuid`（`AppBox.AskUUID`）。
+  **這是推測**：還沒看過新版 App 按叉叉後寫了什麼；沒對到就跟以前一樣亮著
 - Claude App 自己跳的權限詢問（例如內建瀏覽器「允許 Claude 在以下位置執行 JavaScript？」）**不經過 Claude Code 的權限系統**，hooks 沒有任何事件，
   畫面上的「允許一次」也只有正在看那個對話時才讀得到 → 看 App 的紀錄檔 `%LOCALAPPDATA%\Claude\logs\main.log`（applog.go，2026-11 實測 App 4.23118）：
   `Emitted tool permission request <id> for <工具> in session local_<內部 id>` 到 `Received permission response for <id>` 之間在等你；
@@ -26,7 +39,7 @@
   每次掃描讀新增的部分（第一次只讀最後 2 MB；檔案變小 = App 換新檔、從頭讀），沒回答的詢問 6 小時後不算。
   詢問被取消時（例如問你問題時你直接送了下一則訊息）沒有 Received，只有 `Permission request <id> for <工具> aborted`；`[Stop hook] Query completed for session local_<內部 id>` = 那一輪結束、那個對話的詢問全部清掉。
   1.18.0 以前不認得 aborted：之後那個對話**每次在跑都亮黃燈**（Gen 時才查 Waiting），6 小時後才好（1.18.1 修）。
-  側邊欄在 Code 模式沒有「等待輸入」之類的標記可看（試過）
+  舊版 App 的側邊欄在 Code 模式沒有「等待輸入」之類的標記可看（試過）
 - Claude Code hooks 不知道你在看哪個對話：Stop 與 Claude App 停止鈕消失的時間差 4 秒內 = 同一個對話（`matchClaudeApp`），
   只亮一個綠燈、切回 App 一起熄。Claude App 背景任務的「停止此任務」、預覽伺服器的「停止此伺服器」不算生成中（monitor.ps1 `$STOP_NOT_RE`；
   沒排除的話 App 那項一直是生成中，跟 Claude Code 的完成對不上，多出一顆小圓點）。

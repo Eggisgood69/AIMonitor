@@ -37,7 +37,6 @@ type ccSession struct {
 	Asking      bool   // 黃燈是因為 Claude 問你問題（不是權限提示）：等你回覆
 	AskAfter    bool   // 這輪結尾會問你問題（Claude App 的「下一步」方塊）：Stop 時亮黃燈
 	AskID       string // 那個「下一步」方塊的 wrap_up tool_use_id：你按叉叉收掉時 App 會記下它（appask.go）
-	SeenFin     int64  // 你按叉叉收掉方塊的那次完成（FinishedAt）：看過了，不要再亮綠燈
 	FinishedAt  int64
 	Failed      bool   // 上一次是因為 API 錯誤結束（StopFailure）
 	ErrMsg      string // 螢幕上的短字，例如 RATE LIMIT
@@ -50,6 +49,8 @@ type ccSession struct {
 	PromptAt    int64     // 你最近一次送出訊息的時間：紀錄檔裡比這早的「中斷」是上一輪的
 	stoppedAt   time.Time // 從紀錄檔看到你按了中斷的時間（不存檔）
 	AskAgent    string    // 黃燈是哪個子代理要的（agent_id，空的 = 主對話）：別的代理還在跑不算你回答了
+	BoxFin      int64     // 哪一次完成（FinishedAt）因為 App 說在等你亮過黃燈：黃燈熄了不要再接著亮綠燈
+	SeenFin     int64     // 哪一次完成你已經標為已讀，或按叉叉收掉了方塊：App 還說在等你也不要再亮
 }
 
 type ClaudeCode struct {
@@ -66,6 +67,12 @@ type ClaudeCode struct {
 	appPerms interface {
 		Waiting(cliID string) (time.Time, bool)
 	}
+	// Claude App 的對話做完後在不在等你回答（appbox.go）
+	appBox interface {
+		Asking(cliID string, since int64) bool
+		AskUUID(cliID string) string // 在等你的是哪一則回答（方塊的 ID）
+	}
+	log func(format string, a ...interface{}) // 寫紀錄（nil = 不寫）
 	// Claude App 裡已經按叉叉收掉的「下一步」方塊（appask.go；hooks 不知道），nil = 不支援
 	appAsks interface {
 		Dismissed(ids []string) map[string]bool
@@ -522,7 +529,6 @@ func (c *ClaudeCode) Items() []Item {
 			Key: "cc:" + short, AI: "claude", Focused: c.focusedLocked(s), notInApp: s.Host == "orca",
 			Gen: s.Gen, GenSince: s.GenSince, Review: s.Review, ReviewSince: s.ReviewSince, FinishedAt: s.FinishedAt,
 			Failed: s.Failed, Msg: s.ErrMsg, Asking: s.Review && s.Asking,
-			seen:    s.SeenFin != 0 && s.SeenFin == s.FinishedAt,
 			Buttons: []string{label},
 		}
 		if c.appPerms != nil && s.Gen && !s.Review {
@@ -530,6 +536,21 @@ func (c *ClaudeCode) Items() []Item {
 				it.Review, it.ReviewSince = true, at.UnixMilli()
 			}
 		}
+		if c.appBox != nil && s.boxCandidate() {
+			// 只疊在這次的結果上，不改 s.Review：不然「15 分鐘沒動靜就移除」和完成次數都會跟著變
+			// AIMonitor 在這一輪中途才開的話沒有 PromptAt，用看到它開始跑的時間：對話檔還停在上一輪就不算
+			if c.appBox.Asking(id, max(s.PromptAt, s.GenSince)) && s.SeenFin != s.FinishedAt {
+				it.Review, it.ReviewSince, it.Asking = true, s.FinishedAt, true
+				if s.BoxFin != s.FinishedAt {
+					s.BoxFin, changed = s.FinishedAt, true
+					if c.log != nil {
+						c.log("claude app: %s is waiting for your answer (seen %d ms after stop)", shortID(id), now.UnixMilli()-s.FinishedAt)
+					}
+				}
+			}
+			it.hold = s.BoxFin != s.FinishedAt && s.SeenFin != s.FinishedAt && now.UnixMilli()-s.FinishedAt < boxSettle.Milliseconds()
+		}
+		it.told = s.FinishedAt != 0 && (s.BoxFin == s.FinishedAt || s.SeenFin == s.FinishedAt)
 		out = append(out, it)
 	}
 	for k, s := range c.quiet {
@@ -542,6 +563,28 @@ func (c *ClaudeCode) Items() []Item {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// 去抖：App 比 Stop 事件晚 40～60 ms（實測）才寫下「在等你」。做完 0.4 秒後才換燈，不要先閃一下綠燈再變黃。
+// 只延後畫面（Item.hold）：完成時間、次數、額度重讀都照真正的完成時間算
+const boxSettle = 400 * time.Millisecond
+
+// 在 Claude App 裡、正常做完、沒有在等你允許的對話：App 可能在等你回答。
+// 剛開始的對話還不知道在哪個程式裡跑（Claude Code 的紀錄檔晚幾秒才寫），也要問：App 的對話檔裡有它就是 App 的
+func (s *ccSession) boxCandidate() bool {
+	return (s.Host == "claude-desktop" || s.Host == "") && !s.Gen && !s.Review && !s.Failed && s.FinishedAt != 0
+}
+
+// 要看 App 對話檔的對話（沒有就不用讀檔）
+func (c *ClaudeCode) AppBoxIDs() (ids []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, s := range c.sessions {
+		if s.boxCandidate() {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // 只接受 Claude Code 的 http hook：不帶 Origin（瀏覽器發的請求一定會帶）、Content-Type 是 JSON
@@ -565,6 +608,9 @@ func (c *ClaudeCode) AckQuestions() {
 		if s.Asking && !s.Gen {
 			s.Review, s.Asking = false, false
 		}
+		if s.boxCandidate() {
+			s.SeenFin = s.FinishedAt
+		}
 	}
 	c.saveLocked()
 }
@@ -573,9 +619,9 @@ func (c *ClaudeCode) AckQuestions() {
 func (c *ClaudeCode) PollDismissed() {
 	c.mu.Lock()
 	var ids []string
-	for _, s := range c.sessions {
-		if s.askOpen() {
-			ids = append(ids, s.AskID)
+	for id, s := range c.sessions {
+		if k := c.openAskLocked(id, s); k != "" {
+			ids = append(ids, k)
 		}
 	}
 	asks := c.appAsks
@@ -590,8 +636,8 @@ func (c *ClaudeCode) PollDismissed() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := false
-	for _, s := range c.sessions {
-		if s.askOpen() && gone[s.AskID] {
+	for id, s := range c.sessions {
+		if gone[c.openAskLocked(id, s)] {
 			s.Review, s.Waiting, s.Asking = false, false, false
 			s.SeenFin = s.FinishedAt
 			changed = true
@@ -602,8 +648,17 @@ func (c *ClaudeCode) PollDismissed() {
 	}
 }
 
-// 「下一步」方塊正在等你（選擇題、權限提示不算：那些回答時有事件）
-func (s *ccSession) askOpen() bool { return s.Review && s.Asking && !s.Gen && s.AskID != "" }
+// 正在等你的「下一步」方塊的 ID，沒有就是空的（選擇題、權限提示不算：那些回答時有事件）。
+// 舊版 App 是 wrap_up 的 tool_use_id，新版是 App 對話檔裡那則回答的 ID（呼叫時要持有 c.mu）
+func (c *ClaudeCode) openAskLocked(id string, s *ccSession) string {
+	if s.Review && s.Asking && !s.Gen {
+		return s.AskID
+	}
+	if c.appBox != nil && s.boxCandidate() && s.BoxFin == s.FinishedAt && s.SeenFin != s.FinishedAt {
+		return c.appBox.AskUUID(id)
+	}
+	return ""
+}
 
 func (c *ClaudeCode) Status() (sessions int, last time.Time) {
 	c.mu.Lock()

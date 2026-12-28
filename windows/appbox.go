@@ -36,6 +36,7 @@ type abChat struct {
 	badAt    time.Time // 從什麼時候開始讀不出來（零 = 正常）
 	triedAt  time.Time
 	cli      string
+	last     string // 最後那則回答的 ID
 	asks     bool
 	edge     int64
 	archived bool
@@ -160,7 +161,7 @@ func (c *abChat) read(p string) bool {
 	if json.Unmarshal(b, &j) != nil {
 		return false
 	}
-	c.cli, c.edge, c.archived = j.CLI, j.Edge, j.Arch
+	c.cli, c.last, c.edge, c.archived = j.CLI, j.Last, j.Edge, j.Arch
 	c.asks = j.Summary != nil && j.Summary.Asks && j.Summary.For != "" && j.Summary.For == j.Last
 	return true
 }
@@ -182,4 +183,20 @@ func (a *AppBox) Asking(cliID string, since int64) bool {
 		edge, ask = c.edge, asks
 	}
 	return ask
+}
+
+// 在等你的是哪一則回答（最新的那個對話檔；沒在等 = 空的）：按叉叉收掉方塊時用來比對（appask.go）
+func (a *AppBox) AskUUID(cliID string) (uuid string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	edge := int64(-1)
+	for _, c := range a.chats {
+		if cliID != "" && c.cli == cliID && c.edge > edge {
+			edge, uuid = c.edge, ""
+			if c.asks && !c.archived {
+				uuid = c.last
+			}
+		}
+	}
+	return uuid
 }

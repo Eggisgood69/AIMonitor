@@ -91,6 +91,12 @@ func TestAppBoxFile(t *testing.T) {
 type fakeBox map[string]bool
 
 func (f fakeBox) Asking(id string, since int64) bool { return f[id] }
+func (f fakeBox) AskUUID(id string) string {
+	if f[id] {
+		return "uuid-of-answer"
+	}
+	return ""
+}
 
 // 整條路：hook 事件 + App 的判斷 → 螢幕上的燈
 type boxRig struct {

@@ -38,6 +38,7 @@
 | `applog.go` | 讀 Claude App 自己的紀錄檔，補上不經過 Claude Code 的權限詢問 |
 | `appbox.go` | 讀 Claude App 的對話檔：Code 對話做完後 App 說在等你回答，就亮黃燈 |
 | `openshare_*.go` | 唯讀開別的程式正在用的檔案，不擋對方改名、刪除 |
+| `appask.go` / `leveldb.go` | Claude App「下一步」方塊按叉叉收掉了沒：讀 App 的 localStorage（只讀的 LevelDB 讀取器） |
 | `quotastore.go` | 額度存檔（quota.json）：重開後先顯示最後讀到的值 |
 | `screenset.go` | 每塊螢幕自己的設定（方向、亮度、外接 LED、自動轉向），用晶片 MAC 當 key |
 | `devinfo.go` | 檢查螢幕 hello 回報的格式 |

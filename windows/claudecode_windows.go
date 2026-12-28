@@ -12,9 +12,12 @@ import (
 )
 
 var (
-	claudeCode   = NewClaudeCode()
-	appPerms     = NewAppPerms(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude", "logs", "main.log"))
-	appBox       = NewAppBox(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude-Data", "claude_*", "claude-code-sessions", "*", "*"))
+	claudeCode = NewClaudeCode()
+	appPerms   = NewAppPerms(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude", "logs", "main.log"))
+	appBox     = NewAppBox(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude-Data", "claude_*", "claude-code-sessions", "*", "*"))
+	appAsks    = NewAppAsks(func() []string {
+		return claudeAppStorageDirs(os.Getenv("LOCALAPPDATA"), os.Getenv("APPDATA"))
+	}, func(st string) { logf("claude app dismissed boxes: %s", st) })
 	codex        = NewCodex(codexSessionsDir())
 	lastScanMu   sync.Mutex
 	lastScanList []Item
@@ -25,6 +28,7 @@ func init() {
 	claudeCode.appPerms = appPerms
 	claudeCode.appBox = appBox
 	claudeCode.log = logf
+	claudeCode.appAsks = appAsks
 	claudeCode.viewing = orcaView.Viewing
 	codex.viewing = orcaView.Viewing
 	codex.termFg = claudeCode.TerminalForeground
@@ -118,6 +122,7 @@ func mergedScan(fromMonitor []Item) []Item {
 	if ids := claudeCode.AppBoxIDs(); len(ids) > 0 {
 		appBox.Poll(ids) // 做完的對話：App 說在等你回答嗎
 	}
+	claudeCode.PollDismissed() // 方塊按叉叉收掉了
 	base = append(base, claudeCode.Items()...)
 	base = append(base, orcaView.Items()...) // Orca 裡的 Google CLI
 	if ext := extension.Items(); extEnabled() {

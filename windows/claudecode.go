@@ -32,10 +32,11 @@ type ccSession struct {
 	Gen, Review bool
 	GenSince    int64
 	ReviewSince int64
-	AskAt       int64 // 最近一次 PermissionRequest
-	Waiting     bool  // 收到 permission_prompt 通知：確定還在等你
-	Asking      bool  // 黃燈是因為 Claude 問你問題（不是權限提示）：等你回覆
-	AskAfter    bool  // 這輪結尾會問你問題（Claude App 的「下一步」方塊）：Stop 時亮黃燈
+	AskAt       int64  // 最近一次 PermissionRequest
+	Waiting     bool   // 收到 permission_prompt 通知：確定還在等你
+	Asking      bool   // 黃燈是因為 Claude 問你問題（不是權限提示）：等你回覆
+	AskAfter    bool   // 這輪結尾會問你問題（Claude App 的「下一步」方塊）：Stop 時亮黃燈
+	AskID       string // 那個「下一步」方塊的 wrap_up tool_use_id：你按叉叉收掉時 App 會記下它（appask.go）
 	FinishedAt  int64
 	Failed      bool   // 上一次是因為 API 錯誤結束（StopFailure）
 	ErrMsg      string // 螢幕上的短字，例如 RATE LIMIT
@@ -49,7 +50,7 @@ type ccSession struct {
 	stoppedAt   time.Time // 從紀錄檔看到你按了中斷的時間（不存檔）
 	AskAgent    string    // 黃燈是哪個子代理要的（agent_id，空的 = 主對話）：別的代理還在跑不算你回答了
 	BoxFin      int64     // 哪一次完成（FinishedAt）因為 App 說在等你亮過黃燈：黃燈熄了不要再接著亮綠燈
-	SeenFin     int64     // 哪一次完成你已經標為已讀：App 還說在等你也不要再亮
+	SeenFin     int64     // 哪一次完成你已經標為已讀，或按叉叉收掉了方塊：App 還說在等你也不要再亮
 }
 
 type ClaudeCode struct {
@@ -69,8 +70,13 @@ type ClaudeCode struct {
 	// Claude App 的對話做完後在不在等你回答（appbox.go）
 	appBox interface {
 		Asking(cliID string, since int64) bool
+		AskUUID(cliID string) string // 在等你的是哪一則回答（方塊的 ID）
 	}
 	log func(format string, a ...interface{}) // 寫紀錄（nil = 不寫）
+	// Claude App 裡已經按叉叉收掉的「下一步」方塊（appask.go；hooks 不知道），nil = 不支援
+	appAsks interface {
+		Dismissed(ids []string) map[string]bool
+	}
 }
 
 // 從檔案讀回來的「生成中」：這麼久都沒有新事件，就當作在 AIMonitor 重啟期間已經結束（漏掉了 Stop）
@@ -174,6 +180,7 @@ type ccEvent struct {
 	Error            json.RawMessage `json:"error"` // StopFailure 的錯誤種類（rate_limit、server_error …）
 	ToolName         string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`
+	ToolUseID        string          `json:"tool_use_id"`
 	TranscriptPath   string          `json:"transcript_path"`
 	Prompt           string          `json:"prompt"`   // UserPromptSubmit：這一輪的內容
 	Reason           string          `json:"reason"`   // SessionEnd：clear / logout / other …
@@ -419,7 +426,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 				c.saveLocked() // 這裡就結束了：不存的話 AIMonitor 這時重開，黃燈會變回生成中
 				return nil
 			case "after":
-				s.AskAfter = true
+				s.AskAfter, s.AskID = true, e.ToolUseID
 			default:
 				if strings.HasSuffix(e.ToolName, "wrap_up") {
 					s.AskAfter = false // 最後一次 wrap_up 說了算：帶 ask 那次被拒絕、改成不帶 ask 再呼叫時不要亮黃燈
@@ -606,6 +613,51 @@ func (c *ClaudeCode) AckQuestions() {
 		}
 	}
 	c.saveLocked()
+}
+
+// 「下一步」方塊被你按叉叉收掉了：黃燈熄掉（每次掃描呼叫；沒有方塊在等你就不讀 App 的檔案）
+func (c *ClaudeCode) PollDismissed() {
+	c.mu.Lock()
+	var ids []string
+	for id, s := range c.sessions {
+		if k := c.openAskLocked(id, s); k != "" {
+			ids = append(ids, k)
+		}
+	}
+	asks := c.appAsks
+	c.mu.Unlock()
+	if len(ids) == 0 || asks == nil {
+		return
+	}
+	gone := asks.Dismissed(ids) // 讀檔案時不鎖著：hook 事件不用等
+	if len(gone) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for id, s := range c.sessions {
+		if gone[c.openAskLocked(id, s)] {
+			s.Review, s.Waiting, s.Asking = false, false, false
+			s.SeenFin = s.FinishedAt
+			changed = true
+		}
+	}
+	if changed {
+		c.saveLocked()
+	}
+}
+
+// 正在等你的「下一步」方塊的 ID，沒有就是空的（選擇題、權限提示不算：那些回答時有事件）。
+// 舊版 App 是 wrap_up 的 tool_use_id，新版是 App 對話檔裡那則回答的 ID（呼叫時要持有 c.mu）
+func (c *ClaudeCode) openAskLocked(id string, s *ccSession) string {
+	if s.Review && s.Asking && !s.Gen {
+		return s.AskID
+	}
+	if c.appBox != nil && s.boxCandidate() && s.BoxFin == s.FinishedAt && s.SeenFin != s.FinishedAt {
+		return c.appBox.AskUUID(id)
+	}
+	return ""
 }
 
 func (c *ClaudeCode) Status() (sessions int, last time.Time) {

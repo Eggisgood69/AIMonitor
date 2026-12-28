@@ -41,6 +41,7 @@ type Item struct {
 	// 第一次出現就已經完成，但來源確定是這次執行期間才發生、還沒回報過的完成（Codex 舊對話在兩次掃描之間開始又完成）：
 	// 照樣亮燈、算統計。沒有這個的話第一次出現的完成一律當成程式剛啟動時看到的舊狀態
 	freshFin  bool
+	seen      bool  // 來源確定你已經看過這次完成（按叉叉收掉方塊）：不亮綠燈
 	pairedFin int64 // app:claude：這次完成已經併到對應的 Claude Code 對話
 	// Claude Code 對話確定是在 Orca 裡跑的：不會是 Claude App 畫面上的那個，不跟 app:claude 配對
 	notInApp bool
@@ -226,7 +227,7 @@ func (s *State) ApplyScan(list []Item) (finished []string) {
 				it.doneUntil = forever // 背景完成：等你切回去看（或長按 BOOT）才熄
 			}
 		}
-		if it.Gen {
+		if it.Gen || it.seen {
 			it.doneUntil = 0
 		}
 		// 切回來看了：綠燈再亮 8 秒就熄

@@ -12,8 +12,11 @@ import (
 )
 
 var (
-	claudeCode   = NewClaudeCode()
-	appPerms     = NewAppPerms(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude", "logs", "main.log"))
+	claudeCode = NewClaudeCode()
+	appPerms   = NewAppPerms(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude", "logs", "main.log"))
+	appAsks    = NewAppAsks(func() []string {
+		return claudeAppStorageDirs(os.Getenv("LOCALAPPDATA"), os.Getenv("APPDATA"))
+	}, func(st string) { logf("claude app dismissed boxes: %s", st) })
 	codex        = NewCodex(codexSessionsDir())
 	lastScanMu   sync.Mutex
 	lastScanList []Item
@@ -22,6 +25,7 @@ var (
 
 func init() {
 	claudeCode.appPerms = appPerms
+	claudeCode.appAsks = appAsks
 	claudeCode.viewing = orcaView.Viewing
 	codex.viewing = orcaView.Viewing
 	codex.termFg = claudeCode.TerminalForeground
@@ -105,7 +109,8 @@ func mergedScan(fromMonitor []Item) []Item {
 	}
 	base := append([]Item(nil), lastScanList...)
 	lastScanMu.Unlock()
-	appPerms.Poll() // Claude App 紀錄檔新增的部分（權限詢問）
+	appPerms.Poll()            // Claude App 紀錄檔新增的部分（權限詢問）
+	claudeCode.PollDismissed() // 「下一步」方塊按叉叉收掉了
 	base = append(base, claudeCode.Items()...)
 	base = append(base, orcaView.Items()...) // Orca 裡的 Google CLI
 	if ext := extension.Items(); extEnabled() {

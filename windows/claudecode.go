@@ -32,10 +32,12 @@ type ccSession struct {
 	Gen, Review bool
 	GenSince    int64
 	ReviewSince int64
-	AskAt       int64 // 最近一次 PermissionRequest
-	Waiting     bool  // 收到 permission_prompt 通知：確定還在等你
-	Asking      bool  // 黃燈是因為 Claude 問你問題（不是權限提示）：等你回覆
-	AskAfter    bool  // 這輪結尾會問你問題（Claude App 的「下一步」方塊）：Stop 時亮黃燈
+	AskAt       int64  // 最近一次 PermissionRequest
+	Waiting     bool   // 收到 permission_prompt 通知：確定還在等你
+	Asking      bool   // 黃燈是因為 Claude 問你問題（不是權限提示）：等你回覆
+	AskAfter    bool   // 這輪結尾會問你問題（Claude App 的「下一步」方塊）：Stop 時亮黃燈
+	AskID       string // 那個「下一步」方塊的 wrap_up tool_use_id：你按叉叉收掉時 App 會記下它（appask.go）
+	SeenFin     int64  // 你按叉叉收掉方塊的那次完成（FinishedAt）：看過了，不要再亮綠燈
 	FinishedAt  int64
 	Failed      bool   // 上一次是因為 API 錯誤結束（StopFailure）
 	ErrMsg      string // 螢幕上的短字，例如 RATE LIMIT
@@ -63,6 +65,10 @@ type ClaudeCode struct {
 	// Claude App 紀錄檔裡還沒回答的權限詢問（applog.go；hooks 不知道的那種，例如內建瀏覽器執行 JavaScript）
 	appPerms interface {
 		Waiting(cliID string) (time.Time, bool)
+	}
+	// Claude App 裡已經按叉叉收掉的「下一步」方塊（appask.go；hooks 不知道），nil = 不支援
+	appAsks interface {
+		Dismissed(ids []string) map[string]bool
 	}
 }
 
@@ -167,6 +173,7 @@ type ccEvent struct {
 	Error            json.RawMessage `json:"error"` // StopFailure 的錯誤種類（rate_limit、server_error …）
 	ToolName         string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`
+	ToolUseID        string          `json:"tool_use_id"`
 	TranscriptPath   string          `json:"transcript_path"`
 	Prompt           string          `json:"prompt"`   // UserPromptSubmit：這一輪的內容
 	Reason           string          `json:"reason"`   // SessionEnd：clear / logout / other …
@@ -412,7 +419,7 @@ func (c *ClaudeCode) Handle(body []byte) error {
 				c.saveLocked() // 這裡就結束了：不存的話 AIMonitor 這時重開，黃燈會變回生成中
 				return nil
 			case "after":
-				s.AskAfter = true
+				s.AskAfter, s.AskID = true, e.ToolUseID
 			default:
 				if strings.HasSuffix(e.ToolName, "wrap_up") {
 					s.AskAfter = false // 最後一次 wrap_up 說了算：帶 ask 那次被拒絕、改成不帶 ask 再呼叫時不要亮黃燈
@@ -515,6 +522,7 @@ func (c *ClaudeCode) Items() []Item {
 			Key: "cc:" + short, AI: "claude", Focused: c.focusedLocked(s), notInApp: s.Host == "orca",
 			Gen: s.Gen, GenSince: s.GenSince, Review: s.Review, ReviewSince: s.ReviewSince, FinishedAt: s.FinishedAt,
 			Failed: s.Failed, Msg: s.ErrMsg, Asking: s.Review && s.Asking,
+			seen:    s.SeenFin != 0 && s.SeenFin == s.FinishedAt,
 			Buttons: []string{label},
 		}
 		if c.appPerms != nil && s.Gen && !s.Review {
@@ -560,6 +568,42 @@ func (c *ClaudeCode) AckQuestions() {
 	}
 	c.saveLocked()
 }
+
+// 「下一步」方塊被你按叉叉收掉了：黃燈熄掉（每次掃描呼叫；沒有方塊在等你就不讀 App 的檔案）
+func (c *ClaudeCode) PollDismissed() {
+	c.mu.Lock()
+	var ids []string
+	for _, s := range c.sessions {
+		if s.askOpen() {
+			ids = append(ids, s.AskID)
+		}
+	}
+	asks := c.appAsks
+	c.mu.Unlock()
+	if len(ids) == 0 || asks == nil {
+		return
+	}
+	gone := asks.Dismissed(ids) // 讀檔案時不鎖著：hook 事件不用等
+	if len(gone) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changed := false
+	for _, s := range c.sessions {
+		if s.askOpen() && gone[s.AskID] {
+			s.Review, s.Waiting, s.Asking = false, false, false
+			s.SeenFin = s.FinishedAt
+			changed = true
+		}
+	}
+	if changed {
+		c.saveLocked()
+	}
+}
+
+// 「下一步」方塊正在等你（選擇題、權限提示不算：那些回答時有事件）
+func (s *ccSession) askOpen() bool { return s.Review && s.Asking && !s.Gen && s.AskID != "" }
 
 func (c *ClaudeCode) Status() (sessions int, last time.Time) {
 	c.mu.Lock()

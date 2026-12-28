@@ -1,6 +1,6 @@
 # Claude App 與 Claude Code 的偵測
 
-改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`monitor.ps1` 裡 Claude 的部分前先讀。
+改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`appask.go`、`monitor.ps1` 裡 Claude 的部分前先讀。
 
 ## Claude Code hooks
 
@@ -8,11 +8,17 @@
   在生成中 / 需審核時每 2 秒看結尾，最後一則對話是「[Request interrupted by user…」就熄（不算完成，claudecode.go `ccInterrupted`）
 - Claude Code hooks：按下允許時沒有任何事件；`permission_prompt` 通知在提示等了約 6 秒才送（只送一次）
 - Claude 問你問題不是權限提示（只有 Stop）：看 PreToolUse 的工具判斷（`ccAskKind`）——AskUserQuestion / ExitPlanMode 題目出現就亮黃燈，
-  Claude App「下一步」方塊是 wrap_up 工具帶 `ask`，Stop 時亮黃燈、送出下一則訊息才熄。不要靠按鈕文字（每次都不一樣）。
+  Claude App「下一步」方塊是 wrap_up 工具帶 `ask`，Stop 時亮黃燈、送出下一則訊息（或按叉叉，見下）才熄。不要靠按鈕文字（每次都不一樣）。
   一輪裡最後一次 wrap_up 說了算：帶 ask 那次被 App 拒絕（PostToolUseFailure）、改成不帶 ask 再呼叫時，AskAfter 要清掉（曾經 Stop 時誤亮黃燈）。
   App 自動叫醒的一輪（別的工作階段回報、背景工作結束、工作階段之間傳訊息）也會送 UserPromptSubmit，但不是你回答了：
   `prompt` 拿掉開頭的 `<system-reminder>` 後是空的，或以 `<side-sessions-event>` / `<cross-session-message` / `<task-notification>` / `[SYSTEM NOTIFICATION` 開頭（`ccAutoPrompt`）→
   還在等你回覆的問題保留（AskAfter），那一輪結束時亮回黃燈；那一輪的 wrap_up 換掉方塊就照新的。紀錄裡這種 UserPromptSubmit 標 `(auto)`（2026-11-07 實測）
+- 「下一步」方塊按右上角叉叉（1.19.14，appask.go / leveldb.go）：hooks 沒有任何事件（官方 hooks 文件的事件表裡也沒有），但 App 會把收掉的方塊記在 localStorage
+  `epitaxy.dismissedTurnReceipts`（網站 `https://claude.ai`，內容含那次 wrap_up 的 `tool_use_id`）→ 方塊在等你時每次掃描看一次，找到 id 就熄黃燈、也不亮綠燈（`SeenFin`）。
+  key 的名稱與內容來自別的專案在 macOS App 18.57950.2 的發現（github.com/gityeop/CodexMate/pull/2），**Windows 還沒實測**；資料夾位置（`claudeAppStorageDirs`）是照網路上的說明列的，也還沒實測。
+  LevelDB 讀取用真的 Chromium 159（Linux）驗證過，開著寫入時、重開整理成 .ldb 後都讀得到；Chromium 約 5 秒才寫進檔案，所以熄燈會晚幾秒。
+  讀不到 / 格式變了 = 當作沒收掉，黃燈照舊。看 AIMonitor 紀錄的 `claude app dismissed boxes: stores=… receipts=… unreadable=…`：
+  stores=0 = 找不到 App 的資料夾；receipts=0 = 找到了但沒有這個 key（從沒按過叉叉，或 App 改了名稱）
 - Claude App 自己跳的權限詢問（例如內建瀏覽器「允許 Claude 在以下位置執行 JavaScript？」）**不經過 Claude Code 的權限系統**，hooks 沒有任何事件，
   畫面上的「允許一次」也只有正在看那個對話時才讀得到 → 看 App 的紀錄檔 `%LOCALAPPDATA%\Claude\logs\main.log`（applog.go，2026-11 實測 App 4.23118）：
   `Emitted tool permission request <id> for <工具> in session local_<內部 id>` 到 `Received permission response for <id>` 之間在等你；

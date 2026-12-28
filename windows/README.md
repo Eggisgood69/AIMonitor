@@ -36,6 +36,7 @@
 | `fw/aimon-<hw>.bin` / `fw/version.txt` | 內建到 exe 的兩種韌體（c3 / s3a175，build.ps1 會自動更新） |
 | `chatgpt.go` | ChatGPT 用量回應的解析（可跨平台測試）；背景網頁在 `providers.js` |
 | `applog.go` | 讀 Claude App 自己的紀錄檔，補上不經過 Claude Code 的權限詢問 |
+| `appask.go` / `leveldb.go` | Claude App「下一步」方塊按叉叉收掉了沒：讀 App 的 localStorage（只讀的 LevelDB 讀取器） |
 | `quotastore.go` | 額度存檔（quota.json）：重開後先顯示最後讀到的值 |
 | `screenset.go` | 每塊螢幕自己的設定（方向、亮度、外接 LED、自動轉向），用晶片 MAC 當 key |
 | `devinfo.go` | 檢查螢幕 hello 回報的格式 |

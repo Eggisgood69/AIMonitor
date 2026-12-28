@@ -14,6 +14,7 @@ import (
 var (
 	claudeCode   = NewClaudeCode()
 	appPerms     = NewAppPerms(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude", "logs", "main.log"))
+	appBox       = NewAppBox(filepath.Join(os.Getenv("LOCALAPPDATA"), "Claude-Data", "claude_*", "claude-code-sessions", "*", "*"))
 	codex        = NewCodex(codexSessionsDir())
 	lastScanMu   sync.Mutex
 	lastScanList []Item
@@ -22,6 +23,8 @@ var (
 
 func init() {
 	claudeCode.appPerms = appPerms
+	claudeCode.appBox = appBox
+	claudeCode.log = logf
 	claudeCode.viewing = orcaView.Viewing
 	codex.viewing = orcaView.Viewing
 	codex.termFg = claudeCode.TerminalForeground
@@ -81,7 +84,13 @@ func startClaudeCodeServer() {
 			}
 			logf("claude code hook: %s %s %s", e.HookEventName, shortID(e.SessionID), extra)
 		}
+		if e.HookEventName == "Stop" {
+			appBox.Refresh()
+		}
 		go rescan()
+		if e.HookEventName == "Stop" {
+			time.AfterFunc(boxSettle+20*time.Millisecond, rescan) // Claude App 的對話：這時才知道是綠燈還是黃燈
+		}
 	})
 	mux.HandleFunc("/ext", extHandler) // 瀏覽器擴充功能（ext_windows.go）
 	if err := writeExtension(); err != nil {
@@ -106,6 +115,9 @@ func mergedScan(fromMonitor []Item) []Item {
 	base := append([]Item(nil), lastScanList...)
 	lastScanMu.Unlock()
 	appPerms.Poll() // Claude App 紀錄檔新增的部分（權限詢問）
+	if ids := claudeCode.AppBoxIDs(); len(ids) > 0 {
+		appBox.Poll(ids) // 做完的對話：App 說在等你回答嗎
+	}
 	base = append(base, claudeCode.Items()...)
 	base = append(base, orcaView.Items()...) // Orca 裡的 Google CLI
 	if ext := extension.Items(); extEnabled() {

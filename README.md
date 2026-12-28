@@ -62,6 +62,7 @@
     每 2 秒讀一次**對話列表**（只讀標題與更新 / 結束時間，不讀對話內容，只在有聊天在跑時讀），寫完就亮完成。
     不想讓它讀的話，設定分頁「偵測」裡關掉「claude.ai 對話狀態」：Code 模式時聊天的燈就不亮，切回聊天模式後才照側邊欄補上。
 - **Claude Code**：設定分頁「偵測」裡打開「Claude Code」（會在 `~/.claude/settings.json` 加入 hooks，關掉就移除）。
+  - 在 Claude App 裡跑的 Code 對話，做完後如果在等你回答，會亮黃燈（讀 App 存在你電腦裡的狀態，只看「有沒有在等你」，不看問了什麼）；你回答或標為已讀就熄。
 - **Orca**：在 [Orca](https://github.com/stablyai/orca) 裡跑的 Claude Code、Codex 與 Google 的 CLI（Antigravity / Gemini CLI，算 Gemini）也會亮燈。Codex 和 Google 的 CLI 不用設定，Claude Code 照上一項打開。你打開那個工作區看過，綠燈就熄；別的工作區完成的會亮到你去看（Claude Code 一樣是 15 分鐘沒動靜就熄）。Antigravity CLI 在跑時螢幕顯示它自己的額度（跟 Gemini 網頁是兩份；免費方案只有每週）。沒裝 Orca 不受影響。
 - ChatGPT App 的**定時任務**自己跑的那幾次不亮燈、也不算進統計，只有等你核准時亮黃燈。
 - **網頁版**（claude.ai、chatgpt.com、gemini.google.com）：要裝附的瀏覽器擴充功能。

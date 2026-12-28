@@ -48,6 +48,8 @@ type ccSession struct {
 	PromptAt    int64     // 你最近一次送出訊息的時間：紀錄檔裡比這早的「中斷」是上一輪的
 	stoppedAt   time.Time // 從紀錄檔看到你按了中斷的時間（不存檔）
 	AskAgent    string    // 黃燈是哪個子代理要的（agent_id，空的 = 主對話）：別的代理還在跑不算你回答了
+	BoxFin      int64     // 哪一次完成（FinishedAt）因為 App 說在等你亮過黃燈：黃燈熄了不要再接著亮綠燈
+	SeenFin     int64     // 哪一次完成你已經標為已讀：App 還說在等你也不要再亮
 }
 
 type ClaudeCode struct {
@@ -64,6 +66,11 @@ type ClaudeCode struct {
 	appPerms interface {
 		Waiting(cliID string) (time.Time, bool)
 	}
+	// Claude App 的對話做完後在不在等你回答（appbox.go）
+	appBox interface {
+		Asking(cliID string, since int64) bool
+	}
+	log func(format string, a ...interface{}) // 寫紀錄（nil = 不寫）
 }
 
 // 從檔案讀回來的「生成中」：這麼久都沒有新事件，就當作在 AIMonitor 重啟期間已經結束（漏掉了 Stop）
@@ -522,6 +529,21 @@ func (c *ClaudeCode) Items() []Item {
 				it.Review, it.ReviewSince = true, at.UnixMilli()
 			}
 		}
+		if c.appBox != nil && s.boxCandidate() {
+			// 只疊在這次的結果上，不改 s.Review：不然「15 分鐘沒動靜就移除」和完成次數都會跟著變
+			// AIMonitor 在這一輪中途才開的話沒有 PromptAt，用看到它開始跑的時間：對話檔還停在上一輪就不算
+			if c.appBox.Asking(id, max(s.PromptAt, s.GenSince)) && s.SeenFin != s.FinishedAt {
+				it.Review, it.ReviewSince, it.Asking = true, s.FinishedAt, true
+				if s.BoxFin != s.FinishedAt {
+					s.BoxFin, changed = s.FinishedAt, true
+					if c.log != nil {
+						c.log("claude app: %s is waiting for your answer (seen %d ms after stop)", shortID(id), now.UnixMilli()-s.FinishedAt)
+					}
+				}
+			}
+			it.hold = s.BoxFin != s.FinishedAt && s.SeenFin != s.FinishedAt && now.UnixMilli()-s.FinishedAt < boxSettle.Milliseconds()
+		}
+		it.told = s.FinishedAt != 0 && (s.BoxFin == s.FinishedAt || s.SeenFin == s.FinishedAt)
 		out = append(out, it)
 	}
 	for k, s := range c.quiet {
@@ -534,6 +556,28 @@ func (c *ClaudeCode) Items() []Item {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// 去抖：App 比 Stop 事件晚 40～60 ms（實測）才寫下「在等你」。做完 0.4 秒後才換燈，不要先閃一下綠燈再變黃。
+// 只延後畫面（Item.hold）：完成時間、次數、額度重讀都照真正的完成時間算
+const boxSettle = 400 * time.Millisecond
+
+// 在 Claude App 裡、正常做完、沒有在等你允許的對話：App 可能在等你回答。
+// 剛開始的對話還不知道在哪個程式裡跑（Claude Code 的紀錄檔晚幾秒才寫），也要問：App 的對話檔裡有它就是 App 的
+func (s *ccSession) boxCandidate() bool {
+	return (s.Host == "claude-desktop" || s.Host == "") && !s.Gen && !s.Review && !s.Failed && s.FinishedAt != 0
+}
+
+// 要看 App 對話檔的對話（沒有就不用讀檔）
+func (c *ClaudeCode) AppBoxIDs() (ids []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, s := range c.sessions {
+		if s.boxCandidate() {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // 只接受 Claude Code 的 http hook：不帶 Origin（瀏覽器發的請求一定會帶）、Content-Type 是 JSON
@@ -556,6 +600,9 @@ func (c *ClaudeCode) AckQuestions() {
 	for _, s := range c.sessions {
 		if s.Asking && !s.Gen {
 			s.Review, s.Asking = false, false
+		}
+		if s.boxCandidate() {
+			s.SeenFin = s.FinishedAt
 		}
 	}
 	c.saveLocked()

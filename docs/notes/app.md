@@ -26,9 +26,17 @@
   2026-11-09 發生過一次：`%LOCALAPPDATA%\AIMonitor` 多了一個亂碼資料夾（名稱是當時正在讀的 Claude 紀錄），等於全新的瀏覽器、全部變成沒登入。原因是從那個資料夾推斷的，沒有重現
 - 合併偵測結果與套用要一次鎖著做完（`applyScan`）：畫面偵測、hook、擴充功能各自掃描，沒鎖的話舊結果晚到、同一次完成算兩次
 - 送畫面也要一次做完（`pushMu`，1.19.8）：好幾個 goroutine 同時送時，先算好的舊畫面可能晚送出，螢幕閃回上一個狀態
-- monitor.ps1 讀某個 App 的畫面時可能整個卡住（不結束、也不輸出），三家桌面 App 的燈會停在最後一刻 → 1 分鐘沒輸出就結束它重開（`stallWatch`，1.19.8）
+- 偵測程式 = 同一個 AIMonitor.exe 用 `-scan` 開的另一個行程（工作管理員會看到兩個 AIMonitor，1.19.15）。規則在 scan.go（不碰 Windows，有測試）、讀畫面在 uia_windows.go、每秒一次的迴圈在 scan_windows.go：
+  - 以前是 PowerShell（monitor.ps1）＋ .NET 的 UI Automation：**每拿回一個元素漏約 0.2 KB，GC、逐個 Dispose、換 MTA 都收不回來**，每秒讀幾百個，2026-12-29 發現時開 20 小時吃掉 4.8 GB。
+    只拿屬性不拿元素（`AutomationElementMode.None`）不漏；直接呼叫 COM 的 UI Automation、用完 Release 也不漏，還快三倍 → 改成後者。不要再用 .NET 那套長時間讀畫面
+  - COM 物件傳位址要直接寫在 `call(…)` 的參數裡（`//go:uintptrescapes`），先存成 uintptr 變數的話 Go 可能把它搬走。掃描不能用主執行緒：go-webview2 載入時已經把它設成 STA
+  - 主程式結束它一定要跟著結束（`killWithParent` 的 Job + `exitWithParent`）：占住 exe 的話更新換不掉檔案
+  - 更新換檔用 `os.Rename` 直接取代、失敗就重試，**不要先刪舊的**：換不成時原本能用的那份就沒了
+  - UI Automation 初始化失敗：送一行 `uia:false` 後結束，主程式不拿它更新燈號（那不是「畫面上什麼都沒有」），過一會兒再開；一直失敗就越等越久，最多 1 分鐘（`monRestartWait`）
+  - 記憶體保險（monmem.go）：超過 200 MB 寫紀錄、沒事時重開；超過 600 MB 直接重開。記住的隱藏視窗用 `-wins` 交給下一個
+- 讀某個 App 的畫面時可能整個卡住（不結束、也不輸出），三家桌面 App 的燈會停在最後一刻 → 1 分鐘沒輸出就結束它重開（`stallWatch`，1.19.8）
 - 追查燈號看紀錄：`frame:` 只記主燈顏色，`lights:`（state.go `Lights`）記每個沒在待命的項目「key=狀態」，`*` = 正在看；
-  背景聊天的 key 含對話標題（只寫在本機紀錄）
+  背景聊天的 key 含對話標題，只記前 6 個字（`logKey`，1.19.15）；ChatGPT App 的背景聊天只有編號，沒有標題
 
 ## 建置
 
@@ -36,7 +44,7 @@
   跑之前設 `$env:CC` 指到 WinLibs 的 `mingw64\bin\gcc.exe`、`$env:CGO_ENABLED="1"`（`.rsrc merge failure` 警告可以不管）
 - 雙擊新的 AIMonitor.exe 會自動取代執行中的舊版並安裝到 `%LOCALAPPDATA%\AIMonitor`
 - **exe 不進版控**（.gitignore，1.13.0 之後）：以前每版 commit 10 MB 的 exe，repo 漲到 155 MB。exe 只放在 Release；`windows/fw/*` 與 `firmware/aimon-usb-*.bin` 照樣 commit（exe 編譯時內嵌、第一次燒錄要用）
-- 公開專案：exe 一定要用 `-trimpath` 編譯（否則會內嵌 `C:/Users/<使用者>/go/...` 路徑）；紀錄 / 額度原文不要寫入 email、帳號 ID。
+- 公開專案：exe 一定要用 `-trimpath` 編譯（否則會內嵌 `C:/Users/<使用者>/go/...` 路徑）；紀錄 / 額度原文不要寫入 email、帳號 ID；額度原文只留認得的欄位和字（ChatGPT `quotaFields`、Gemini `usageWords`，1.19.15）：遮掉「看起來像帳號的」會漏（回應被截斷、多包一層引號），Gemini 的是畫面上的文字、可能連側邊欄的對話標題一起讀到。Claude 額度讀取失敗只記狀態碼。
   韌體同理：Arduino 核心的 `__FILE__` 會留下 `C:\Users\<使用者>\AppData\...`，build.ps1 用 `-fmacro-prefix-map` 換成 `~`，
   編完檢查韌體檔裡還有路徑就 `--clean` 重編（舊的編譯快取不會因為參數改了就重編）
 - go.mod 用 `replace golang.org/x/sys => github.com/golang/sys`（原開發環境擋 golang.org，在你的電腦上也能正常用）

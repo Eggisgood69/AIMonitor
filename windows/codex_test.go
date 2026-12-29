@@ -835,3 +835,17 @@ func TestCodexOrca(t *testing.T) {
 		t.Fatal("終端機不在前景")
 	}
 }
+
+// 畫面上的項目是哪個對話：有編號就用編號（標題會變、會重複）
+func TestChatGPTUIConv(t *testing.T) {
+	for want, it := range map[string]Item{
+		"#42.7.1": {Key: "app:chatgpt", View: "範例對話", Conv: "42.7.1"},
+		"#42.7.2": {Key: "app:chatgpt:bg:2", Buttons: []string{"範例對話"}, Conv: "42.7.2"},
+		"範例對話":    {Key: "app:chatgpt", View: "範例對話"},
+		"":        {Key: "app:chatgpt", View: "ChatGPT"}, // 空白新對話
+	} {
+		if got := chatgptUIConv(it); got != want {
+			t.Errorf("%s → %q（要 %q）", it.Key, got, want)
+		}
+	}
+}

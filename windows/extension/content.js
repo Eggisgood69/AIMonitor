@@ -1,6 +1,6 @@
 // AIMonitor 網頁偵測：在 AI 分頁裡看「停止」「允許」按鈕，回報給背景程式（background.js 再送到本機的 AIMonitor）。
 // 分頁切到背景時這段程式照樣在跑，所以背景分頁也偵測得到。只看按鈕，不讀對話內容。
-// 判斷規則跟 AIMonitor 的畫面偵測（monitor.ps1）一樣；生成中 / 完成的判斷（停止鈕消失 1.5 秒）在 AIMonitor 那邊做。
+// 判斷規則跟 AIMonitor 的畫面偵測（scan.go）一樣；生成中 / 完成的判斷（停止鈕消失 1.5 秒）在 AIMonitor 那邊做。
 (() => {
   if (window.__aimonExt) return; // 安裝時補注入到已開著的分頁，避免重複
   window.__aimonExt = true;

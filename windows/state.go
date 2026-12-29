@@ -20,7 +20,7 @@ const (
 	forever            = int64(1) << 62
 )
 
-// 偵測程式（monitor.ps1）回報的一個項目
+// 偵測程式（scan.go）回報的一個項目
 type Item struct {
 	Key         string   `json:"key"` // app:claude、web:chatgpt …
 	AI          string   `json:"ai"`
@@ -34,8 +34,9 @@ type Item struct {
 	Msg         string   `json:"msg"`    // 錯誤的短字（螢幕顯示）
 	Asking      bool     `json:"asking"` // 需審核是因為 Claude 問你問題（等你回覆），不是權限提示
 	Buttons     []string `json:"buttons"`
-	View        string   `json:"view"`   // 桌面 App 畫面上的對話標題（ChatGPT App 用來跟 Codex 紀錄配對）
-	Hidden      bool     `json:"hidden"` // 桌面 App 的視窗隱藏了（縮到系統匣）：讀到的畫面停在隱藏那一刻
+	View        string   `json:"view"`           // 桌面 App 畫面上的對話標題（ChatGPT App 用來跟 Codex 紀錄配對）
+	Conv        string   `json:"conv,omitempty"` // ChatGPT App：那個對話在側邊欄的編號（標題會變、會重複，配對用這個）
+	Hidden      bool     `json:"hidden"`         // 桌面 App 的視窗隱藏了（縮到系統匣）：讀到的畫面停在隱藏那一刻
 
 	doneUntil int64 // 完成 / 錯誤亮到何時；forever = 你還沒看過（背景發生的）
 	// 第一次出現就已經完成，但來源確定是這次執行期間才發生、還沒回報過的完成（Codex 舊對話在兩次掃描之間開始又完成）：
@@ -634,11 +635,25 @@ func (s *State) Lights() string {
 			if it.Focused {
 				st += "*"
 			}
-			out = append(out, it.Key+"="+st)
+			out = append(out, logKey(it.Key)+"="+st)
 		}
 	}
 	sort.Strings(out)
 	return strings.Join(out, " ")
+}
+
+// 背景聊天的 key 帶著標題，寫進紀錄只留前 6 個字，夠分辨就好：標題可能就是你打的那句話，不能整句寫進去
+func logKey(k string) string {
+	i := strings.Index(k, ":bg:")
+	if i < 0 {
+		return k
+	}
+	i += len(":bg:")
+	title := []rune(strings.Join(strings.Fields(k[i:]), "_")) // 用空白分隔項目，標題裡不能有
+	if len(title) > 6 {
+		title = append(title[:6:6], '…')
+	}
+	return k[:i] + string(title)
 }
 
 // 有沒有要問 Orca 才知道你在不在看的對話（Claude Code / Codex），待命的也算

@@ -1,6 +1,6 @@
 # Claude App 與 Claude Code 的偵測
 
-改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`appbox.go`、`monitor.ps1` 裡 Claude 的部分前先讀。
+改 `claudecode*.go`、`claudechat*.go`、`applog.go`、`appbox.go`、`scan*.go`、`uia_windows.go` 裡 Claude 的部分前先讀。
 
 ## Claude Code hooks
 
@@ -33,7 +33,7 @@
   1.18.0 以前不認得 aborted：之後那個對話**每次在跑都亮黃燈**（Gen 時才查 Waiting），6 小時後才好（1.18.1 修）。
   舊版 App 的側邊欄在 Code 模式沒有「等待輸入」之類的標記可看（試過）
 - Claude Code hooks 不知道你在看哪個對話：Stop 與 Claude App 停止鈕消失的時間差 4 秒內 = 同一個對話（`matchClaudeApp`），
-  只亮一個綠燈、切回 App 一起熄。Claude App 背景任務的「停止此任務」、預覽伺服器的「停止此伺服器」不算生成中（monitor.ps1 `$STOP_NOT_RE`；
+  只亮一個綠燈、切回 App 一起熄。Claude App 背景任務的「停止此任務」、預覽伺服器的「停止此伺服器」不算生成中（scan.go `stopNotRE`；
   沒排除的話 App 那項一直是生成中，跟 Claude Code 的完成對不上，多出一顆小圓點）。
   主燈選到 `app:claude` 時，有狀態相同的 Claude Code 對話就改用它（看著它完成時 App 晚 1-2 秒完成、排在前面，不換的話 Claude Code 那項變成多餘的點）
 - 正看著 Claude App 裡的 Claude Code 對話時出錯：StopFailure 跟 App 停止鈕消失配對成同一個對話，
@@ -50,16 +50,16 @@
 
 ## Claude App 畫面與聊天
 
-- 在 Claude App / 瀏覽器裡切換對話時停止鈕也會消失：monitor.ps1 記下生成時畫面上的對話
+- 在 Claude App / 瀏覽器裡切換對話時停止鈕也會消失：scan.go `update` 記下生成時畫面上的對話
   （App 標題列「…，重新命名工作階段」按鈕、瀏覽器網址），換了對話就不算完成。
   今日統計：App 的完成等 4 秒，跟 Claude Code 同時完成的只算一次（state.go `flushPending`）
-- Claude App 一般聊天切走後：側邊欄對話列旁有 StatusBar「執行中」（橘點），monitor.ps1 `Update-ClaudeBg` 每個背景對話回報一項
+- Claude App 一般聊天切走後：側邊欄對話列旁有 StatusBar「執行中」（橘點），scan.go `claudeSide` 每個背景對話回報一項
   `app:claude:bg:<標題>`（正在看的那個由 app:claude 負責；點開已完成的亮 8 秒後移除）。只在「Claude」模式（RadioButton 選取）看側邊欄；
   Code 模式的側邊欄是 Claude Code 對話（hooks 已有），改看「Claude，執行中」模式按鈕；
   切到 Code 模式時，剛才畫面上還在跑的聊天對話要轉成背景對話（`$script:chatView`），否則沒人追蹤、主燈會被別的完成蓋過。
   **Claude App 5.11492（2026-11-14 自動更新）起 Code 模式讀不到聊天狀態**：「Claude」模式按鈕的無障礙名稱不再寫「執行中」（畫面上看不出差別），
   Code 模式下整個 UIA 樹在聊天跑著 / 跑完時一模一樣（連 CSS class，每 1.2 秒傾印比對過）；App 紀錄、claude.ai 伺服器（不即時）、本機快取、Windows 通知也都不行。
-  → **不猜**（試過「先當作還在跑、最多 5 分鐘」，拿掉了）。monitor.ps1 `Update-ClaudeBg`（AIMonitor 1.17.2）：切到 Code 模式時還在跑的（畫面上的 + 背景的）熄燈、記著（`away`）；
+  → **不猜**（試過「先當作還在跑、最多 5 分鐘」，拿掉了）。scan.go `claudeSide`（AIMonitor 1.17.2）：切到 Code 模式時還在跑的（畫面上的 + 背景的）熄燈、記著（`away`）；
   切回聊天模式等側邊欄畫好（`sideReady`：讀到任何一列的狀態就算，最多等 3 秒；只等 3 秒的話看一眼就走判斷不到）再看：執行中 = 亮回生成中、「未讀回應」= 你不在時回答完（亮完成）、都不是 = 繼續記著、不亮（6 小時後忘掉）。
   **背景對話用工具時（實測 Claude Docs）側邊欄那一列沒有任何狀態**，點回去又有「執行中」+「停止回應」：所以聊天模式下「執行中」不見了也只是不知道（`away`），只有「未讀回應」才算完成；
   看著在跑的對話時切到別的對話，側邊欄沒標它執行中的話也先記著（`addAway`）。
@@ -84,21 +84,24 @@
   1.18.2（外部審查）：App 的「未命名」換成正式標題（用標題配對成功）或靠「未命名」追蹤的寫完時，那筆「未命名」佐證作廢（`localRun` / `localFirst`），不然 20 秒內網頁版的新對話會被算進來；只作廢看到標題之前的，之後又出現的「未命名」是另一個新對話。
   「欄位不見」的判斷從 ui.js 搬到 Go（`schemaOKLocked`，ui.js 只送 `hs` = 有沒有 last_settled_at）：剛建立時看過、還沒寫完的對話記在 `unsettled`，寫超過 10 分鐘也收（以前帳號第一個對話滿 10 分鐘就 -3、燈熄掉）。測試 claudechat_ui_test.go 用 node 跑真正的 ui.js。
   1.19.2（外部審查）：`unsettled` 記「連續幾次不在列表」，跟 tracks 一樣連續 3 次（`chatMissLimit`）才丟；寫完（有 last_settled_at）就丟、關掉同步清空。以前伺服器成功回一次空列表就清掉，原對話回來時已建立超過 10 分鐘 → -3、完成燈沒亮。
-  App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組模式按鈕、側邊欄、停止鈕（同一個視窗、另一個 Document）：monitor.ps1 只讀最大的那個 claude.ai Document（`Get-ClaudeRoot`，App 的佔滿視窗）；monitor 把模式送給 Go（`cmode`）判斷你是不是正看著那個聊天
-  同一版的其他變化：側邊欄對話列是 Button > Group > [Text 標題, StatusBar 狀態]，按鈕名稱是「<標題> <狀態>[ 其他]」（例如「… 未讀回應 包含成品」，`Get-RowTitle` 從狀態那裡整段去掉才對得上標題列）；新對話標題列叫「New chat」、側邊欄叫「未命名」（`PLACEHOLDER_RE` 當成同一個），
+  App 的內建瀏覽器開著 claude.ai 時，那個網頁也有一組模式按鈕、側邊欄、停止鈕（同一個視窗、另一個 Document）：scan_windows.go 只讀最大的那個 claude.ai Document（`readClaude`，App 的佔滿視窗）；偵測程式把模式送給主程式（`cmode`）判斷你是不是正看著那個聊天
+  同一版的其他變化：側邊欄對話列是 Button > Group > [Text 標題, StatusBar 狀態]，按鈕名稱是「<標題> <狀態>[ 其他]」（例如「… 未讀回應 包含成品」，`cutRowStatus` 從狀態那裡整段去掉才對得上標題列）；新對話標題列叫「New chat」、側邊欄叫「未命名」（`PLACEHOLDER_RE` 當成同一個），
   生成中途才改成自動標題（也可能一直沒改），「未命名」那列不見又沒有「未讀回應」= 改名，不算完成。切新對話時標題列依序是舊標題 →「新增工作階段」（沒有重新命名鈕）→ New chat → 新標題。
   背景對話跟畫面上的對話同名（實測遇過）時不能只比標題：畫面上有停止鈕（3 秒內看過，`viewStopAt`）才是它、交給 app:claude；
   沒有停止鈕而側邊欄說同名的執行中 / 未讀回應 = 另一個同名對話，照背景對話處理（以前看著舊的那個時，新的被當成畫面上的、丟掉了）。
   曾經切到 Code 模式時帶過去的是上一個對話（畫面上明明是新對話，沒重現出來）；切回來那一項沒有「未讀回應」就不亮，不會亮出假的完成
-  正在看的對話停止鈕會間歇消失（實測一次 25 秒），側邊欄說它執行中就也算生成中（`Update-Item` 的 `$busy`），否則主燈會被別的完成蓋過。
-  在等你允許時側邊欄是「等待輸入」、Code 模式的模式按鈕是「Claude，正在等待您的輸入」（`$WAIT_RE`）→ 亮黃燈（`$wait`）；
-  允許按鈕說法常變（「允許本次工作階段」等），`$REVIEW_RE` 認「允許 / allow」開頭的短名稱。
+  正在看的對話停止鈕會間歇消失（實測一次 25 秒），側邊欄說它執行中就也算生成中（`update` 的 `busy`），否則主燈會被別的完成蓋過。
+  在等你允許時側邊欄是「等待輸入」、Code 模式的模式按鈕是「Claude，正在等待您的輸入」（`waitRE`）→ 亮黃燈（`wait`）；
+  允許按鈕說法常變（「允許本次工作階段」等），`reviewRE` 認「允許 / allow」開頭的短名稱。
   背景聊天出錯（例如斷網）時側邊欄狀態只會消失，跟完成分不出來，只能當完成（對話內才有「重試」）
 - **Claude App 的語音輸入小視窗**（2026-12-22 實測，App 19.x）：在任何程式裡用 Claude 的語音輸入時會跳出一個浮動視窗（網頁 `claude-ui-generated://page/so-hud/…`），變成 claude 行程的 MainWindowHandle，
   收尾 1-2 秒有一顆名稱就叫「Stop」的按鈕 → 每講一次話 app:claude 就假的「生成中 → 完成」一次（四天 109 次，綠燈誤亮、統計多算三四成）。按鈕名稱跟真的一樣，加排除字沒用 →
-  monitor.ps1 `Test-ClaudeWindow`：有網頁但沒有一個是 claude.ai 的視窗不讀（一個網頁都讀不到時照舊讀）。
+  scan_windows.go `isClaudeChat`：有網頁但沒有一個是 claude.ai 的視窗不讀（一個網頁都讀不到時照舊讀）。
   驗證方法：App 的 main.log 每次語音輸入結束有一行 `[sableOtter] stt: ws close`，拿時間對 AIMonitor 紀錄的 `app:claude=working`（1.19.3 同一秒或晚一秒就亮；1.19.4 實測 12 次都沒有）
-- 讀 Claude App 畫面的成本（1.19.6，2026-12-23）：UI Automation 每問一次屬性都是跨行程，CPU 主要算在 **Claude App** 頭上，看 monitor.ps1 自己的 CPU 看不出來
+- 讀 Claude App 畫面的成本（1.19.6，2026-12-23）：UI Automation 每問一次屬性都是跨行程，CPU 主要算在 **Claude App** 頭上，看偵測程式自己的 CPU 看不出來
   → 量 Claude 主視窗那個行程的 CPU（開 / 關各量一次；`claude` 這個名稱也包含 Claude Code CLI，不要用名稱加總）。
-  `Read-Claude` 一次 FindAll 把按鈕、側邊欄狀態、模式按鈕連同屬性拿回來（CacheRequest），元素用 `.Cached` 讀，**不要用 `.Current`**（又會一個一個問）。
-  `Get-ButtonNames` 留給 ChatGPT / Gemini / 試算表，按鈕名稱的規則兩邊一樣，要一起改。改這裡要新舊兩版對同一個視窗比對輸出（沒有的狀態用 WPF 假視窗模擬）
+  `find` 一次把按鈕、側邊欄狀態、模式按鈕連同屬性拿回來（`itemCache`），用 `cached` 讀，**不要用 `current…`**（又會一個一個問）；只有找對話標題的那幾列例外。
+  改這裡要新舊兩版對同一個視窗比對輸出，沒有的狀態用 WPF 假視窗模擬（行程名稱另外取，不然執行中的 AIMonitor 會當成真的亮燈）
+- 用工具在背景實測 Claude App（2026-12-29）：收在系統匣的視窗要由 App 自己打開（再執行一次 App）。用 `ShowWindow` 從外面叫出來，畫面會停在收起來那一刻、
+  不更新給 UI Automation，看起來像偵測壞了
+- 生成中切到空白的新聊天（畫面上沒有標題）：`app:claude` 會多標一次「完成」，1.19.14 就這樣；主燈不受影響（背景聊天照樣亮生成中），但今日統計可能多算一次

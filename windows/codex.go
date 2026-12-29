@@ -6,7 +6,7 @@ package main
 // 停止鈕、「處理中」一直都在，做完了也以為還在生成（2026-11 實測：晚了 36 秒，重新打開視窗才知道）。
 // 紀錄裡沒有「等你核准」的事件，需審核還是看畫面（側邊欄「待核准」），視窗關掉時就沒有黃燈。
 //
-// ChatGPT App 畫面上的對話（app:chatgpt、app:chatgpt:bg:<標題>）跟紀錄是同一件事，不能亮兩個燈：
+// ChatGPT App 畫面上的對話（app:chatgpt、app:chatgpt:bg:<編號>）跟紀錄是同一件事，不能亮兩個燈：
 // 紀錄裡沒有對話標題，所以用「同時開始生成」配對（畫面上的對話開始生成的 5 秒內有 Codex 對話也開始）。
 // 配對後畫面那一項不送出，改由紀錄這一項亮燈，只借用畫面的「正在看」和「待核准」。ChatGPT 聊天模式不寫紀錄，照舊看畫面。
 
@@ -446,18 +446,24 @@ func cxUITurn(list []Item, genSince, finishedAt int64) (done bool, title string)
 			continue
 		}
 		if !it.Gen && near(it.FinishedAt, finishedAt) {
-			return true, chatgptUITitle(it)
+			return true, chatgptUIConv(it)
 		}
 		if it.Gen && near(it.GenSince, genSince) {
-			title = chatgptUITitle(it)
+			title = chatgptUIConv(it)
 		}
 	}
 	return false, title
 }
 
-// ChatGPT App 畫面項目代表的對話標題
-func chatgptUITitle(it Item) string {
+// ChatGPT App 畫面項目是哪個對話：側邊欄的編號；看不到側邊欄時用標題。空的 = 還是空白的新對話，不知道
+func chatgptUIConv(it Item) string {
+	if it.Conv != "" {
+		return "#" + it.Conv
+	}
 	if it.Key == "app:chatgpt" {
+		if it.View == "ChatGPT" { // 空白新對話的畫面標題：每個新對話都一樣，不能拿來認
+			return ""
+		}
 		return it.View
 	}
 	return strings.TrimPrefix(it.Key, "app:chatgpt:bg:")
@@ -468,6 +474,18 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 	byID := map[string]*cxThread{}
 	cx := map[string]*Item{}
 	var order []string
+	// 已經配好、畫面上那一項現在還在的。以前配的對不上了（側邊欄收起來只剩標題、標題又改了）就重新配，不然會亮兩個燈、算兩次
+	here, paired := map[string]bool{}, map[string]bool{}
+	for _, it := range list {
+		if strings.HasPrefix(it.Key, "app:chatgpt") {
+			here[chatgptUIConv(it)] = true
+		}
+	}
+	for title, id := range c.pairs {
+		if here[title] {
+			paired[id] = true
+		}
+	}
 	for _, t := range c.threads {
 		if t.ID == "" || t.Sub || (t.GenSince == 0 && t.FinishedAt == 0) {
 			continue
@@ -485,19 +503,19 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 		}
 		byID[t.ID] = t
 		rv, rvSince := t.logReview(nowMs)
-		if t.auto && t.Desktop && !t.Gen {
+		if t.auto && t.Desktop && !t.Gen && !paired[t.ID] {
 			// 定時的那一輪第一次讀到就已經跑完：畫面上那一項（處理中、剛完成）也是它，配對起來才不會由畫面亮燈
 			if _, title := cxUITurn(list, t.GenSince, t.autoEnd); title != "" && c.pairs[title] == "" {
-				c.pairs[title] = t.ID
+				c.pairs[title], paired[t.ID] = t.ID, true
 			}
 		}
 		if t.finLive && t.Desktop {
 			done, genTitle := cxUITurn(list, t.GenSince, t.FinishedAt)
 			if done {
 				t.finLive = false // ChatGPT App 畫面已經亮過、算過這一輪（兩邊沒同時在生成，配對不起來）
-			} else if genTitle != "" && c.pairs[genTitle] == "" {
+			} else if genTitle != "" && c.pairs[genTitle] == "" && !paired[t.ID] {
 				// 畫面還停在這一輪的生成中（視窗隱藏、畫面停住，或畫面比紀錄晚）：配對，由紀錄這一項亮完成，畫面那項不送
-				c.pairs[genTitle] = t.ID
+				c.pairs[genTitle], paired[t.ID] = t.ID, true
 			}
 		}
 		// ChatGPT App 的對話要跟畫面配對才知道你是不是正在看；Orca 裡的問 Orca，其他的（Codex CLI、編輯器）跟 Claude Code 一樣看終端機
@@ -519,17 +537,15 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 			delete(c.genPairs, g)
 		}
 	}
-	paired := map[string]bool{}
-	for _, id := range c.pairs {
-		paired[id] = true
-	}
 	// AIMonitor 剛重開（例如裝新版）時正在生成的對話：開始時間是重開前，對不上。
-	// 畫面上沒配對的生成中只有一個、紀錄裡也只有一個時，就是同一個（兩個以上分不出來，不猜）
+	// 畫面上沒配對的生成中只有一個、紀錄裡也只有一個時，就是同一個（兩個以上分不出來，不猜）。
+	// 畫面上比紀錄早很多就在跑的不是它：是 ChatGPT 聊天，剛好有 Codex（或定時任務）開始跑，配錯的話聊天的燈會不見（1.19.15 修）
 	var uiOnly []string
+	var uiSince int64
 	var cxOnly []string
 	for _, it := range list {
-		if title := chatgptUITitle(it); strings.HasPrefix(it.Key, "app:chatgpt") && it.Gen && title != "" && c.pairs[title] == "" {
-			uiOnly = append(uiOnly, title)
+		if title := chatgptUIConv(it); strings.HasPrefix(it.Key, "app:chatgpt") && it.Gen && title != "" && c.pairs[title] == "" {
+			uiOnly, uiSince = append(uiOnly, title), it.GenSince
 		}
 	}
 	for id, t := range byID {
@@ -537,14 +553,14 @@ func (c *Codex) mergeLocked(list []Item) []Item {
 			cxOnly = append(cxOnly, id)
 		}
 	}
-	if len(uiOnly) == 1 && len(cxOnly) == 1 {
+	if len(uiOnly) == 1 && len(cxOnly) == 1 && byID[cxOnly[0]].GenSince-uiSince < cxPairWindow.Milliseconds() {
 		c.pairs[uiOnly[0]], paired[cxOnly[0]] = cxOnly[0], true
 	}
 	out := list[:0:0]
 	for _, it := range list {
 		title := ""
 		if strings.HasPrefix(it.Key, "app:chatgpt") {
-			title = chatgptUITitle(it)
+			title = chatgptUIConv(it)
 		}
 		if title == "" {
 			out = append(out, it)

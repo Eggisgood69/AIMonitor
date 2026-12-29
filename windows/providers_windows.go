@@ -304,7 +304,9 @@ func onProviderUsage(ai, raw string) {
 		nq := Quota{P5: d.Quota.P5, PW: d.Quota.PW, R5: int64(d.Quota.R5), RW: int64(d.Quota.RW), SLabel: sl, WLabel: wl}
 		diag := d.Diag
 		if ai == "chatgpt" {
-			diag = redactIDs(diag) // ChatGPT 的 diag 是 API 原始回應：遮掉 email、帳號 ID 才寫進紀錄
+			diag = quotaFields(diag)
+		} else {
+			diag = usageWords(diag) // Gemini 的 diag 是畫面上的文字：可能連側邊欄的對話標題一起讀到
 		}
 		logQuotaChange(ai, nq, diag)
 		state.SetQuota(ai, nq)
@@ -391,15 +393,34 @@ func providerLoop() {
 	}
 }
 
-var (
-	reIDField = regexp.MustCompile(`"([A-Za-z_]*(?:id|email|name)[A-Za-z_]*)"\s*:\s*"[^"]*"`)
-	reEmail   = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
-)
+// ChatGPT 的額度原文是 API 的回應，裡面有 email、帳號 ID：只留查問題用得到的狀態碼和額度欄位，其他都不寫進紀錄。
+// （以前是把看起來像帳號的遮掉，回應被截斷、多包一層引號時會漏）
+var reQuotaField = regexp.MustCompile(`(wham/usage|conversation_limit) \d{3}\b|\b(plan_type|allowed|limit_reached|used_percent|limit_window_seconds|reset_after_seconds|reset_at)"\s*:\s*(true|false|null|-?\d+(\.\d+)?|"(free|go|plus|pro|team|business|enterprise|edu)")|\b(primary_window|secondary_window)"\s*:\s*(null|\{)`)
 
-// 遮掉 JSON 裡的 *_id / email / name 欄位值與 email（紀錄檔可能被截圖分享）
-func redactIDs(s string) string {
-	s = reIDField.ReplaceAllString(s, `"$1":"…"`)
-	return reEmail.ReplaceAllString(s, "…@…")
+func quotaFields(s string) string {
+	return strings.ReplaceAll(strings.Join(reQuotaField.FindAllString(s, -1), " "), `"`, "")
+}
+
+// 用量畫面會有的字：百分比、時間、日期、「目前用量」這類說明
+var reUsageWords = regexp.MustCompile(`(?i)\d{1,3}(\.\d+)?\s*%|\b\d{1,2}[:：]\d{2}\b(\s*(am|pm)\b)?|\d{1,2}\s*(月|日|小時|分鐘|天)|(上|下|中)午|凌晨|晚上|明天|` +
+	`目前用量|目前|已使用|已用|剩餘|每[週周日天]|週?上限|用量限制|(重設|重置)(時間)?|` +
+	`\b(5-hour|current|usage|limits?|used|left|remaining|weekly|daily|per (week|day)|resets?|tomorrow|(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?) \d{1,2})\b`)
+
+// 只留用量畫面會有的字，其他一律換成「…」，才不會把對話標題、帳號名稱寫進紀錄
+func usageWords(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range reUsageWords.FindAllStringIndex(s, -1) {
+		if strings.TrimSpace(s[last:m[0]]) != "" {
+			b.WriteString("… ")
+		}
+		b.WriteString(s[m[0]:m[1]] + " ")
+		last = m[1]
+	}
+	if strings.TrimSpace(s[last:]) != "" {
+		b.WriteString("…")
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // 額度數字有變才記（追查用；diag 是頁面原文開頭，看得出是哪裡解析錯）。要在 SetQuota 之前呼叫

@@ -29,13 +29,10 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.14"
+const version = "1.19.15"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
-
-//go:embed monitor.ps1
-var monitorPS1 []byte
 
 //go:embed ui.js
 var uiJS string
@@ -222,7 +219,9 @@ func installAndMaybeExit() (welcome, updated bool) {
 		// 從隨身碟 / 下載資料夾執行：複製到固定位置、設定開機自動執行，再從那裡啟動
 		if err := copyFile(self, target); err != nil {
 			logf("copy failed: %v", err)
-			target = self // 複製失敗就直接用目前這份
+			_, e := os.Stat(target)
+			autoOff = autoOff || e == nil // 原本裝好的還在：開機照舊執行那份，不要指到下載資料夾
+			target = self                 // 複製失敗就直接用目前這份
 		}
 		if !autoOff {
 			setAutostart(target)
@@ -248,6 +247,8 @@ func installAndMaybeExit() (welcome, updated bool) {
 	return welcome, updated
 }
 
+var copyRetries = 20 // 每次隔 0.25 秒
+
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -263,9 +264,21 @@ func copyFile(src, dst string) error {
 		out.Close()
 		return err
 	}
-	out.Close()
-	os.Remove(dst)
-	return os.Rename(tmp, dst)
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// Rename 會直接取代舊檔。不要先刪舊的：換不成的話，原本能用的那份就沒了
+	for i := 0; ; i++ {
+		if err = os.Rename(tmp, dst); err == nil {
+			return nil
+		}
+		if i >= copyRetries {
+			os.Remove(tmp)
+			return err
+		}
+		time.Sleep(250 * time.Millisecond) // 舊程式剛結束，它的偵測程式還沒關完、或防毒正在掃描
+	}
 }
 
 // 使用者關掉了開機自動執行嗎？（這時 settings 還沒讀，直接看檔案）
@@ -353,14 +366,16 @@ func signalNamed(n string) {
 	}
 }
 
-// ---------------- 偵測程式（monitor.ps1）----------------
+// ---------------- 偵測程式（scan_windows.go）----------------
 
 func runMonitor(onScan func([]Item, string)) {
-	ps1 := filepath.Join(appDir, "monitor.ps1")
+	os.Remove(filepath.Join(appDir, "monitor.ps1")) // 1.19.15 以前的 PowerShell 版
+	wins := "w"                                     // 它記住的 App 視窗：重開時交給下一個，縮到系統匣的才不會漏掉
+	var wait time.Duration
 	for {
-		os.WriteFile(ps1, monitorPS1, 0o644)
-		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-			"-File", ps1, "-ParentPid", strconv.Itoa(os.Getpid()))
+		started := time.Now()
+		cmd := exec.Command(scanExe(), "-scan", "-parent", strconv.Itoa(os.Getpid()), "-wins", wins)
+		cmd.Dir = appDir
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 		out, err := cmd.StdoutPipe()
 		if err == nil {
@@ -371,6 +386,9 @@ func runMonitor(onScan func([]Item, string)) {
 			time.Sleep(10 * time.Second)
 			continue
 		}
+		if err := killWithParent(cmd.Process.Pid); err != nil {
+			logf("monitor: job object: %v", err) // 還有 exitWithParent
+		}
 		// 讀某個 App 的畫面時可能整個卡住（那個 App 沒回應）：不會結束、也不再輸出，三家桌面 App 的燈都停在最後一刻。
 		// 太久沒輸出就結束它，下面會重新啟動
 		var stall stallWatch
@@ -378,6 +396,7 @@ func runMonitor(onScan func([]Item, string)) {
 		go func() {
 			tk := time.NewTicker(stallTick)
 			defer tk.Stop()
+			high := false
 			for {
 				select {
 				case <-scanDone:
@@ -385,6 +404,16 @@ func runMonitor(onScan func([]Item, string)) {
 				case <-tk.C:
 					if stall.Tick() {
 						logf("monitor: no output for %v, killing it", stallTick*stallLimit)
+						cmd.Process.Kill()
+						return
+					}
+					mb := procPrivateMB(cmd.Process.Pid)
+					if mb >= monMemSoft && !high {
+						high = true
+						logf("monitor: using %.0f MB, will restart it when idle", mb)
+					}
+					if monMemRestart(mb, state.MonitorQuiet()) {
+						logf("monitor: using %.0f MB, restarting it", mb)
 						cmd.Process.Kill()
 						return
 					}
@@ -398,22 +427,20 @@ func runMonitor(onScan func([]Item, string)) {
 			if !strings.HasPrefix(line, "{") {
 				continue
 			}
-			var d struct {
-				Items []Item `json:"items"`
-				Diag  string `json:"diag"`
-				FG    string `json:"fg"`     // 前景視窗的行程名稱
-				FGP   string `json:"fgPath"` // 前景是 Orca 時它的執行檔位置
-				UIA   bool   `json:"uia"`
-				CMode string `json:"cmode"` // Claude App 的模式（chat / code）
-			}
+			var d scanLine
 			if json.Unmarshal([]byte(line), &d) == nil {
 				stall.Beat()
+				wins = d.Wins
 				diagMu.Lock()
 				monitorDiag = d.Diag
 				if !d.UIA {
 					monitorDiag = "UI Automation 載入失敗｜" + monitorDiag
 				}
 				diagMu.Unlock()
+				if !d.UIA { // 沒讀到畫面，不是「畫面上什麼都沒有」：燈先不動，它會自己結束、下面再開一次
+					logf("monitor: UI Automation failed: %s", d.Diag)
+					continue
+				}
 				claudeCode.SetForeground(d.FG)
 				extension.SetForeground(d.FG)
 				orcaView.SetForeground(orcaCLI(d.FGP, fileExists))
@@ -425,11 +452,12 @@ func runMonitor(onScan func([]Item, string)) {
 			cmd.Process.Kill() // 不再讀它的輸出了（例如一行太長）：不結束的話 Wait 會一直等
 		}
 		werr := cmd.Wait()
-		logf("monitor exited (%v), restarting", werr)
+		wait = monRestartWait(wait, time.Since(started))
+		logf("monitor exited (%v), restarting in %v", werr, wait)
 		diagMu.Lock()
 		monitorDiag = fmt.Sprintf("偵測程式結束（%v），重新啟動中", werr)
 		diagMu.Unlock()
-		time.Sleep(3 * time.Second)
+		time.Sleep(wait)
 	}
 }
 
@@ -1144,7 +1172,12 @@ func onUsage(raw string) {
 				raw = raw[:900]
 			}
 			usageErr = fmt.Sprintf("HTTP %d：%s", d.Status, raw)
-			logf("usage failed: %s", usageErr)
+			// 原始回應有組織名稱、帳號 ID，只留在設定視窗，不寫進紀錄
+			var tried []struct {
+				Status int `json:"status"`
+			}
+			json.Unmarshal(d.Diag, &tried)
+			logf("usage failed: HTTP %d, tried %v", d.Status, tried)
 		}
 		diagMu.Unlock()
 		if ok {
@@ -1347,6 +1380,9 @@ func uiStatusJSON() string {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "-scan" {
+		scanMain(os.Args[2:]) // 偵測程式：同一個 exe 的另一個行程，不會回來
+	}
 	welcome, updated := installAndMaybeExit()
 	loadSettings()
 	claudeChats.SetEnabled(chatSyncEnabled())

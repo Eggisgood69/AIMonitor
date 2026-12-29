@@ -615,6 +615,27 @@ func TestStateLights(t *testing.T) {
 	}
 }
 
+// 對話標題（ChatGPT 新對話的標題就是你打的那句話）不能整句寫進紀錄
+func TestLogKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"app:claude":           "app:claude",
+		"cc:aaaa":              "cc:aaaa",
+		"app:claude:bg:範例標題":   "app:claude:bg:範例標題",
+		"app:claude:bg:六個字的標題": "app:claude:bg:六個字的標題",
+		"app:chatgpt:bg:介紹一個範例的歷史，大約五百字": "app:chatgpt:bg:介紹一個範例…",
+		"app:chatgpt:bg:a cc:b=done x":   "app:chatgpt:bg:a_cc:b…",
+	} {
+		if got := logKey(in); got != want {
+			t.Errorf("%q → %q（要 %q）", in, got, want)
+		}
+	}
+	s, _ := newTestState()
+	s.ApplyScan([]Item{{Key: "app:chatgpt:bg:介紹一個範例的歷史，大約五百字", AI: "chatgpt", Gen: true}})
+	if l := s.Lights(); l != "app:chatgpt:bg:介紹一個範例…=working" {
+		t.Errorf("lights: %q", l)
+	}
+}
+
 // 實測（10-30 22:14:27）：看著 App 裡的 Claude Code 對話完成，App 那項晚 2 秒完成、排到主燈，Claude Code 那項變成多出來的小圓點
 func TestClaudeAppViewedDoneNoExtraDot(t *testing.T) {
 	s, now := newTestState()

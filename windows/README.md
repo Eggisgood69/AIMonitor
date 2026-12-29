@@ -8,7 +8,10 @@
 |---|---|
 | `main_windows.go` | 進入點、設定、序列埠連線（每個埠一條，runScreen）、指令（onCmd）、狀態 JSON（uiStatusJSON） |
 | `state.go` | 偵測結果 → 送給螢幕的 Frame（可跨平台測試） |
-| `monitor.ps1` | UI Automation 偵測桌面 App（Claude / ChatGPT / Gemini）與 Claude for Sheets 的「停止」「允許」按鈕 |
+| `scan.go` | 畫面偵測的規則：桌面 App（Claude / ChatGPT / Gemini）與 Claude for Sheets 的「停止」「允許」按鈕、側邊欄的背景對話 |
+| `scan_gpt.go` | ChatGPT App 側邊欄的規則：用每一列的編號認對話 |
+| `scan_windows.go`、`uia_windows.go` | 偵測程式（`AIMonitor.exe -scan`，另一個行程）：每秒用 UI Automation 讀一次畫面 |
+| `monmem*.go` | 偵測程式記憶體太多就重開 |
 | `ext.go` / `ext_windows.go` | 網頁版：收「AIMonitor 網頁偵測」擴充功能送來的分頁狀態（127.0.0.1:47322/ext） |
 | `extension/` | 那個擴充功能（MV3，embed 進 exe，啟動時解開到 %LOCALAPPDATA%\AIMonitor\extension 讓使用者載入） |
 | `providers.js` / `providers_windows.go` | ChatGPT（wham/usage）與 Gemini（gemini.google.com/usage）用量 |
@@ -21,7 +24,7 @@
 | `orca.go` / `orca_windows.go` | Orca（不是每個人都用）：問它你正在看哪個工作區、裡面的 Google CLI（Antigravity / Gemini CLI）狀態 |
 | `refresh.go` / `refresh_windows.go` | 設定視窗「重新整理」：馬上重讀每一份額度、重送畫面，並回報讀到了沒 |
 | `agy.go` / `agy_windows.go` | Antigravity CLI 的額度（`agy usage --json`；跟 Gemini 網頁是兩份，`Item.quota` 決定主畫面看哪份） |
-| `stall.go` | 偵測程式（monitor.ps1）太久沒輸出就重開 |
+| `stall.go` | 偵測程式太久沒輸出就重開 |
 | `portrescue.go` | 哪些序列埠不碰、卡住時要不要自動重置（可跨平台測試） |
 | `fileutil.go` | `writeFileAtomic`（先寫暫存檔再改名），settings.json / stats.json 用 |
 | `reminder.go` / `notify_windows.go` | 額度重置提醒 + Windows Toast |

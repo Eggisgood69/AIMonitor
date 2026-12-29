@@ -3,7 +3,7 @@ package main
 // 瀏覽器擴充功能（windows/extension/）：網頁版的 Claude / ChatGPT / Gemini 由它偵測。
 // Chrome 只讓 Windows 讀到每個視窗正在顯示的那個分頁，切到別的分頁就看不到停止鈕；
 // 擴充功能在每個 AI 分頁裡看按鈕，背景分頁也看得到。它每次有變化（沒變化每 5 秒）把所有 AI 分頁送過來，
-// 停止鈕消失 1.5 秒才算完成、換了對話不算完成——跟 monitor.ps1 的 Update-Item 一樣，在這裡判斷。
+// 停止鈕消失 1.5 秒才算完成、換了對話不算完成——跟 scan.go 的 update 一樣，在這裡判斷。
 
 import (
 	"encoding/json"

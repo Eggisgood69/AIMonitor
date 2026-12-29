@@ -2,7 +2,7 @@ package main
 
 // Claude App 一般聊天：用 claude.ai 伺服器的對話列表補上畫面讀不到的狀態（AIMonitor 1.18.0，2026-11-21 實測）。
 //
-// Claude App 5.x / 6.x 在 Code 模式時，畫面上完全沒有聊天的狀態（monitor.ps1 讀不到）；聊天模式下背景對話用工具時
+// Claude App 5.x / 6.x 在 Code 模式時，畫面上完全沒有聊天的狀態（scan.go 讀不到）；聊天模式下背景對話用工具時
 // 側邊欄也不標「執行中」。伺服器的對話列表（設定視窗那個 claude.ai 網頁讀，ui.js __aimonConv）每個對話有
 // updated_at、last_settled_at：
 //   - 新對話生成中 last_settled_at 是空的，寫完那一秒填上
@@ -112,7 +112,7 @@ func isPlaceholderTitle(t string) bool {
 	return false
 }
 
-// 每次畫面偵測（monitor.ps1，每秒）：記下 App 說在跑的聊天，決定要不要讀伺服器
+// 每次畫面偵測（scan.go，每秒）：記下 App 說在跑的聊天，決定要不要讀伺服器
 func (c *ClaudeChats) Observe(items []Item, mode string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

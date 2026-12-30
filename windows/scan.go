@@ -153,10 +153,14 @@ type scanner struct {
 	bg    map[string]*bgChat // Claude App 背景對話：標題 → 狀態
 	bgGPT map[string]*bgChat // ChatGPT App 背景對話：那一列的編號 → 狀態（scan_gpt.go）
 
-	gptPrev                map[string]bool // 上一次看到的列
-	gptBadAt               int64           // 從什麼時候開始整個讀不到
-	gptMainWin, gptSideWin uintptr         // 上一次看的視窗（gptPick）
-	gptTook                int64           // 這一次剛點開一個在跑的背景對話：它的開始時間
+	gptRows    []gptRow                      // 上一次看到的列（每個視窗合起來的）
+	gptIDs     map[uintptr]map[string]string // 每個視窗看過的列：它的編號 → 第一次認得時的編號
+	gptViews   map[uintptr][2]string         // 每個視窗上一次正在看的：標題、編號
+	gptRunIn   map[string]uintptr            // 在跑的對話是哪個視窗送出的
+	gptLost    bool                          // 正在看的對話在別的視窗跑，但那個視窗現在看不到它
+	gptMainWin uintptr                       // 上一次看的視窗（gptPick）
+	gptBadAt   int64                         // 從什麼時候開始整個讀不到
+	gptTook    int64                         // 這一次剛點開一個在跑的背景對話：它的開始時間
 
 	mode         string // Claude App 目前的模式：chat / code / 空的 = 讀不到
 	modeSince    int64
@@ -175,7 +179,7 @@ type scanner struct {
 }
 
 func newScanner() *scanner {
-	return &scanner{items: map[string]*scanItem{}, bg: map[string]*bgChat{}, bgGPT: map[string]*bgChat{}, spell: map[string]string{}}
+	return &scanner{items: map[string]*scanItem{}, bg: map[string]*bgChat{}, bgGPT: map[string]*bgChat{}, gptIDs: map[uintptr]map[string]string{}, gptViews: map[uintptr][2]string{}, gptRunIn: map[string]uintptr{}, spell: map[string]string{}}
 }
 
 // 只差大小寫的標題當成同一個對話（改名、畫面和側邊欄的寫法不同）：一律換成第一次看到的寫法再比

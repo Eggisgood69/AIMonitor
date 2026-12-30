@@ -34,6 +34,8 @@ type gptRow struct {
 	cur                bool // 正在看的那一個
 }
 
+func (r gptRow) on() bool { return r.busy || r.wait }
+
 // 列的名稱是不是這個標題（前後可能帶著「未讀」「待核准」）。
 // 專案那一列的名稱是底下所有對話接起來，對不上自己的按鈕，不算對話。標題本身就用「未讀」開頭的，先當成標題
 func gptRowState(row, title string) (ok, unread, wait bool) {
@@ -130,7 +132,7 @@ func gptOnly(rows []gptRow, title string, skip func(id string) bool) int {
 	return found
 }
 
-// 紀錄、主程式認這一項用的 key：編號最後一段（同一個視窗裡不會重複），不含標題
+// 紀錄、主程式認這一項用的 key：編號最後一段（同一個視窗裡不會重複）。沒有列的對話沒有編號，用視窗代號加標題（gptAim）
 func (s *scanner) gptKey(id string) string {
 	k := gptBgKey + id[strings.LastIndex(id, ".")+1:]
 	for _, c := range s.bgGPT {
@@ -157,35 +159,222 @@ func newGPTWin(h uintptr, front bool, nodes []uiNode) gptWin {
 	return w
 }
 
-// 開好幾個視窗：畫面上的對話看其中一個（前景的；都不在前景就沿用上一個），側邊欄固定看同一個視窗的
-// （同一個對話在每個視窗的編號不一樣）。不能把一個視窗的停止鈕算到另一個視窗的對話上
+// 開好幾個視窗：畫面上的對話看其中一個（前景的；都不在前景就沿用上一個），側邊欄每個視窗的都看，合成一份
 func (s *scanner) gptPick(wins []gptWin) gptWin {
 	if len(wins) == 0 {
 		return gptWin{}
 	}
-	find := func(ok func(w gptWin) bool) int { return slices.IndexFunc(wins, ok) }
-	side := find(func(w gptWin) bool { return w.h == s.gptSideWin })
-	if side < 0 {
-		side = find(func(w gptWin) bool { return len(w.rows) > 0 })
-	}
-	main := find(func(w gptWin) bool { return w.front && len(w.names) > 0 })
+	main := slices.IndexFunc(wins, func(w gptWin) bool { return w.front && len(w.names) > 0 })
 	if main < 0 {
-		main = find(func(w gptWin) bool { return w.h == s.gptMainWin })
+		main = slices.IndexFunc(wins, func(w gptWin) bool { return w.h == s.gptMainWin })
 	}
 	if main < 0 {
-		main = max(side, 0)
+		main = max(0, slices.IndexFunc(wins, func(w gptWin) bool { return len(w.rows) > 0 }))
 	}
 	out := wins[main]
-	s.gptMainWin, s.gptSideWin = out.h, 0
-	if side >= 0 {
-		s.gptSideWin = wins[side].h
-		if side != main {
-			out.rows = slices.Clone(wins[side].rows)
-			for i := range out.rows {
-				out.rows[i].cur = false // 那是另一個視窗正在看的
+	s.gptMainWin = out.h
+	out.rows = s.gptMerge(wins, main)
+	return out
+}
+
+// 每個視窗的側邊欄合成一份。視窗之間不同步（2026-12-29 實測）：「處理中」「未讀」、停止鈕只出現在送出的那個視窗，
+// 別的視窗看起來一直是待命，所以有一個視窗說在跑就是在跑
+func (s *scanner) gptMerge(wins []gptWin, main int) []gptRow {
+	var out []gptRow
+	at := map[string]int{}        // 編號 → out 的第幾個
+	saw := map[string][]uintptr{} // 編號 → 哪些視窗看得到它的狀態
+	runs := map[string]uintptr{}  // 編號 → 哪個視窗說它在跑
+	mark := func(w gptWin, id string, busy, wait bool) {
+		saw[id] = append(saw[id], w.h)
+		r := &out[at[id]]
+		r.busy, r.wait = r.busy || busy, r.wait || wait
+		if busy || wait {
+			runs[id] = w.h
+		}
+	}
+	curs := make([]string, len(wins)) // 每個視窗正在看的
+	lists := make([][]gptRow, len(wins))
+	for i, w := range wins {
+		lists[i] = s.gptName(w, out)
+		for _, r := range lists[i] {
+			if r.cur {
+				curs[i] = r.id
 			}
-			if i := gptOnly(out.rows, out.view, nil); i >= 0 {
-				out.rows[i].cur = true
+			j, ok := at[r.id]
+			if !ok {
+				j = len(out)
+				at[r.id] = j
+				out = append(out, gptRow{id: r.id, title: r.title})
+			}
+			o := &out[j]
+			if r.on() && !o.on() {
+				o.title = r.title // 送出的那個視窗先知道新標題
+			}
+			o.unread, o.failed = o.unread || r.unread, o.failed || r.failed
+			mark(w, r.id, r.busy, r.wait)
+		}
+	}
+	readable := 0
+	for _, w := range wins {
+		if len(w.names) > 0 { // 沒有內容的小視窗不算
+			readable++
+		}
+	}
+	many := readable > 1
+	for _, running := range []bool{true, false} { // 有停止鈕的視窗先看：別的視窗可能也開著同一個對話
+		for i, w := range wins {
+			stop, ask := slices.ContainsFunc(w.names, isStop), slices.ContainsFunc(w.names, reviewRE.MatchString)
+			if (stop || ask) != running {
+				continue
+			}
+			if curs[i] != "" {
+				mark(w, curs[i], stop, false)
+			} else if id := s.gptAim(w, lists[i], out, running, many); id != "" {
+				if _, ok := at[id]; !ok { // 哪個側邊欄都沒有列，補一列
+					at[id] = len(out)
+					out = append(out, gptRow{id: id, title: w.view})
+				}
+				curs[i] = id
+				mark(w, id, stop, ask)
+			}
+			s.gptViews[w.h] = [2]string{strings.ToLower(w.view), curs[i]}
+		}
+	}
+	if id := curs[main]; id != "" {
+		out[at[id]].cur = true
+	}
+	s.gptLost = false
+	return slices.DeleteFunc(out, func(r gptRow) bool {
+		h := s.gptRunIn[r.id]
+		if runs[r.id] != 0 {
+			s.gptRunIn[r.id] = runs[r.id]
+			return false
+		}
+		if h == 0 {
+			return false
+		}
+		it, c := s.items[gptAppKey], s.bgGPT[r.id]
+		tracked := c != nil && c.gen || it != nil && it.Gen && it.genConv == r.id
+		if !tracked || r.unread || r.failed || slices.Contains(saw[r.id], h) {
+			delete(s.gptRunIn, r.id)
+			return false
+		}
+		s.gptLost = s.gptLost || r.cur
+		return true // 送出的那個視窗現在看不到（側邊欄收起來、讀不到）：別的視窗說待命不算數，當成看不到這一列
+	})
+}
+
+// 一個視窗的列，編號換成第一次認得時的那個：同一個對話在每個視窗的編號不一樣。
+// 沒看過的列，跟別的視窗的（rows）、之前記著的對標題；這個視窗自己看過的不算（換編號由 gptRelink 處理）
+func (s *scanner) gptName(w gptWin, rows []gptRow) []gptRow {
+	ids := s.gptIDs[w.h]
+	if ids == nil {
+		ids = map[string]string{}
+		s.gptIDs[w.h] = ids
+	}
+	var fresh []gptRow
+	for _, r := range w.rows {
+		if ids[r.id] == "" {
+			fresh = append(fresh, r)
+		}
+	}
+	if len(fresh) > 0 {
+		skip := map[string]bool{"": true}
+		for _, id := range ids {
+			skip[id] = true
+		}
+		var known []gptRow
+		add := func(r gptRow) {
+			if !skip[r.id] {
+				skip[r.id], known = true, append(known, r)
+			}
+		}
+		for _, r := range slices.Concat(rows, s.gptRows) {
+			add(r)
+		}
+		for _, id := range sortedKeys(s.bgGPT) {
+			add(gptRow{id: id, title: s.bgGPT[id].title})
+		}
+		if it := s.items[gptAppKey]; it != nil && it.Gen {
+			add(gptRow{id: it.genConv, title: it.genView})
+		}
+		match := gptMatch(fresh, known)
+		for _, r := range fresh {
+			ids[r.id] = r.id
+			if id := match[r.id]; id != "" {
+				ids[r.id] = id
+			}
+		}
+	}
+	out := slices.Clone(w.rows)
+	for i := range out {
+		out[i].id = ids[out[i].id]
+	}
+	return out
+}
+
+// 這個視窗正在看的對話沒有列在它自己的側邊欄裡（收起來、太舊）：用標題找是合起來的哪一列，分不出來就是空的。
+// 同名的好幾個時，一直停在同一個標題就沿用上次的；在跑的先挑別的視窗沒說在跑的（在跑只有送出的那個視窗知道）。
+// many = 現在開著兩個以上的視窗
+func (s *scanner) gptAim(w gptWin, own, rows []gptRow, run, many bool) string {
+	last := s.gptViews[w.h]
+	stay := last[1] != "" && strings.EqualFold(last[0], w.view)
+	var same, idle []string
+	for _, r := range rows {
+		if stay && r.id == last[1] {
+			return r.id
+		}
+		if !strings.EqualFold(r.title, w.view) || slices.ContainsFunc(own, func(o gptRow) bool { return o.id == r.id }) {
+			continue // 列在自己的側邊欄裡、卻沒有標成正在看的，不是它
+		}
+		same = append(same, r.id)
+		if !r.on() {
+			idle = append(idle, r.id)
+		}
+	}
+	if len(same) == 1 {
+		return same[0]
+	}
+	if len(idle) == 1 || len(idle) > 0 && run {
+		return idle[0]
+	}
+	if len(same) > 0 || !many || w.view == "" || w.view == "ChatGPT" {
+		return "" // 只有一個視窗：由 app:chatgpt 看停止鈕就好。「ChatGPT」是空白新對話
+	}
+	// 哪個側邊欄都沒有列。別的視窗可能也開著它，所以要記得它在跑、是哪個視窗送出的
+	if stay && (run || s.gptRunIn[last[1]] != 0) {
+		return last[1]
+	}
+	if !run {
+		return ""
+	}
+	for _, id := range sortedKeys(s.bgGPT) {
+		if c := s.bgGPT[id]; c.gen && strings.EqualFold(c.title, w.view) {
+			return id
+		}
+	}
+	if last[1] != "" && s.gptRunIn[last[1]] == w.h {
+		return last[1] // 一直有停止鈕，只有標題變了：改名
+	}
+	return fmt.Sprintf("%d|%s", w.h, strings.ToLower(w.view))
+}
+
+// 兩個視窗的列用標題互相對：from 的編號 → to 的編號。同名的好幾列時，兩邊一樣多才照順序對，不然不對
+// （兩個視窗的順序一樣，2026-12-29 實測；狀態不能拿來對，只有送出的那個視窗知道）
+func gptMatch(from, to []gptRow) map[string]string {
+	group := func(rows []gptRow) map[string][]string {
+		m := map[string][]string{}
+		for _, r := range rows {
+			k := strings.ToLower(r.title)
+			m[k] = append(m[k], r.id)
+		}
+		return m
+	}
+	out, b := map[string]string{}, group(to)
+	for k, ids := range group(from) {
+		if len(ids) == len(b[k]) {
+			for i, id := range ids {
+				out[id] = b[k][i]
 			}
 		}
 	}
@@ -195,7 +384,7 @@ func (s *scanner) gptPick(wins []gptWin) gptWin {
 // ChatGPT App 這一次的畫面：背景對話各一項，畫面上的那個是 app:chatgpt
 func (s *scanner) gptApp(w gptWin, focused, hidden bool, now int64) *scanItem {
 	s.gptTook = 0
-	if len(w.names) == 0 && len(w.rows) == 0 {
+	if len(w.names) == 0 {
 		// 一顆按鈕都沒有 = 讀取失敗、畫面正在重新載入：不知道還在不在跑，不能當成寫完。1.5 秒後熄燈，讀得到時重新判斷
 		it := s.items[gptAppKey]
 		if it == nil {
@@ -208,14 +397,18 @@ func (s *scanner) gptApp(w gptWin, focused, hidden bool, now int64) *scanItem {
 		if now-s.gptBadAt > stopGone {
 			it.Gen, it.Review, it.genOffAt = false, false, 0
 		}
-		s.gptSide("", nil, false, focused, hidden, now)
+		s.gptSide("", w.rows, false, focused, hidden, now)
 		it.Focused, it.Hidden, it.seen = focused, hidden, now
 		return it
 	}
 	s.gptBadAt = 0
 	stop := slices.ContainsFunc(w.names, isStop)
 	busy, wait, conv := s.gptSide(w.view, w.rows, stop, focused, hidden, now)
-	it := s.updateConv(gptAppKey, "chatgpt", focused, w.names, now, w.view, conv, busy, wait)
+	it := s.items[gptAppKey]
+	if s.gptLost && it != nil && it.Gen && !stop {
+		it.Gen, it.genOffAt = false, 0 // 正在看的是別的視窗在跑的，那個視窗的側邊欄收起來了：不知道寫完沒，不算完成
+	}
+	it = s.updateConv(gptAppKey, "chatgpt", focused, w.names, now, w.view, conv, busy, wait)
 	if s.gptTook != 0 && it.Gen {
 		it.GenSince = s.gptTook // 點開一個早就在跑的：用它的開始時間，不是上一個對話的（codex.go 用開始時間配對）
 	}
@@ -223,44 +416,48 @@ func (s *scanner) gptApp(w gptWin, focused, hidden bool, now int64) *scanItem {
 	return it
 }
 
-// 剛送出的對話會換一次編號：開始跑的 10 秒內編號不見、多了一個還在跑（或剛寫完、未讀）的新列。
-// 先看同名的；同一次掃描裡剛好一個不見、一個出現的，標題不同也是它（同時換了編號和標題）。兩邊都剛好一個才算
-func (s *scanner) gptRelink(rows []gptRow, here map[string]bool, now int64) {
+// 剛送出的對話會換一次編號：開始跑的 10 秒內編號不見、多了一個新的列（fresh）。
+// 同名的（還在跑，或剛寫完、未讀）兩邊都剛好一個就是它；剩下的剛好一個不見、一個出現，而且還在跑的，標題不同也是它
+// （同時換了編號和標題）。標題不同又沒在跑的不接：可能只是捲動、展開後露出來的舊對話，接了會多算一次完成
+func (s *scanner) gptRelink(rows []gptRow, here map[string]bool, fresh func(id string) bool, now int64) {
 	var gone []string
 	for _, id := range sortedKeys(s.bgGPT) {
 		if c := s.bgGPT[id]; !here[id] && c.gen && now-c.genSince < gptRelinkFor {
 			gone = append(gone, id)
 		}
 	}
+	titles, named := map[string]int{}, map[string][]string{}
 	for _, id := range gone {
-		c := s.bgGPT[id]
-		var fresh, named []string
-		for _, r := range rows {
-			if s.gptPrev[r.id] || s.bgGPT[r.id] != nil || !r.busy && !r.wait && !r.unread {
-				continue
-			}
-			fresh = append(fresh, r.id)
-			if strings.EqualFold(r.title, c.title) {
-				named = append(named, r.id)
-			}
+		titles[strings.ToLower(s.bgGPT[id].title)]++
+	}
+	var on []string // 新出現、在跑的
+	for _, r := range rows {
+		if !fresh(r.id) || !r.on() && !r.unread {
+			continue
 		}
-		same := 0
-		for _, other := range gone {
-			if strings.EqualFold(s.bgGPT[other].title, c.title) {
-				same++
-			}
+		k := strings.ToLower(r.title)
+		named[k] = append(named[k], r.id)
+		if r.on() {
+			on = append(on, r.id)
 		}
-		to := ""
-		if len(named) == 1 && same == 1 {
-			to = named[0]
-		} else if len(named) == 0 && len(fresh) == 1 && len(gone) == 1 && c.goneAt == 0 {
-			to = fresh[0]
+	}
+	link := map[string]string{}
+	var left []string
+	for _, id := range gone {
+		k := strings.ToLower(s.bgGPT[id].title)
+		if titles[k] == 1 && len(named[k]) == 1 {
+			to := named[k][0]
+			link[id], on = to, slices.DeleteFunc(on, func(x string) bool { return x == to })
+		} else {
+			left = append(left, id)
 		}
-		if to != "" {
-			delete(s.bgGPT, id)
-			s.bgGPT[to] = c
-			return // 一次最多換一個，其他的下一次再看
-		}
+	}
+	if len(left) == 1 && len(on) == 1 && s.bgGPT[left[0]].goneAt == 0 {
+		link[left[0]] = on[0]
+	}
+	for id, to := range link { // 全部配好才換：同一秒可能有好幾個
+		s.bgGPT[to] = s.bgGPT[id]
+		delete(s.bgGPT, id)
 	}
 }
 
@@ -276,6 +473,9 @@ func (s *scanner) gptSide(view string, rows []gptRow, stop, focused, hidden bool
 			busy, wait, conv = r.busy || r.wait, r.wait, r.id
 		}
 	}
+	// 看不到側邊欄時就點開、在跑了：app:chatgpt 正在算的就是這一個，背景那一項不能再算一次
+	it := s.items[gptAppKey]
+	mine := it != nil && it.Gen && it.genConv == "" && conv != "" && strings.EqualFold(byID[conv].title, it.genView)
 	add := func(id string, since int64) *bgChat {
 		c := s.bgGPT[id]
 		if c == nil {
@@ -287,14 +487,35 @@ func (s *scanner) gptSide(view string, rows []gptRow, stop, focused, hidden bool
 		}
 		return c
 	}
-	if it := s.items[gptAppKey]; it != nil && it.genConv != "" && it.genConv != conv {
-		if it.Gen && now-it.GenSince < gptRelinkFor && !here[it.genConv] && conv != "" && !s.gptPrev[conv] {
-			it.genConv = conv // 畫面上的那個換了編號（見 gptRelink）
+	prev := map[string]string{} // 上一次看到的列：編號 → 標題
+	for _, r := range s.gptRows {
+		prev[r.id] = r.title
+	}
+	taken := ""
+	fresh := func(id string) bool {
+		_, seen := prev[id]
+		return !seen && s.bgGPT[id] == nil && id != taken
+	}
+	if it != nil && it.genConv != "" && it.genConv != conv {
+		was := prev[it.genConv]
+		if was == "" {
+			was = it.genView
+		}
+		swapped := false // 畫面上的那個換了編號（規則跟 gptRelink 一樣），不是切到別的對話
+		if it.Gen && now-it.GenSince < gptRelinkFor && !here[it.genConv] && conv != "" && fresh(conv) {
+			run, named := stop || busy, strings.EqualFold(byID[conv].title, was)
+			moved := slices.ContainsFunc(rows, func(r gptRow) bool { // 它換了編號，但你切到別的了
+				return r.id != conv && fresh(r.id) && r.on() && strings.EqualFold(r.title, was)
+			})
+			swapped = run && named || (run || named) && !moved
+		}
+		if swapped {
+			it.genConv, taken = conv, conv
 		} else if it.Gen && (conv != "" || view != it.View && here[it.genConv]) {
 			// 換看別的對話了（或切到空白新對話，原本那一列還在）：確定不是停止鈕暫時不見，不用等 1.5 秒，馬上轉成背景對話。
 			// 等的話，這段時間會被當成新的那個對話在跑，Codex 會配對錯，還沒看的完成變成看過
 			c := add(it.genConv, it.GenSince)
-			c.title = it.View
+			c.title = was
 			if r := byID[it.genConv]; r.id != "" && !r.busy && !r.wait && !r.unread && !r.failed {
 				c.viewedAt = now // 剛好在你切走的同一秒寫完，App 說你看過了：亮 8 秒就好
 			}
@@ -302,8 +523,8 @@ func (s *scanner) gptSide(view string, rows []gptRow, stop, focused, hidden bool
 		}
 	}
 	if len(rows) > 0 {
-		s.gptRelink(rows, here, now)
-		s.gptPrev = here
+		s.gptRelink(rows, here, fresh, now)
+		s.gptRows = slices.Clone(rows)
 	}
 	for _, r := range rows {
 		if r.id != conv && (r.busy || r.wait) {
@@ -324,16 +545,19 @@ func (s *scanner) gptSide(view string, rows []gptRow, stop, focused, hidden bool
 				continue
 			}
 		} else {
+			gone := c.goneAt // 從什麼時候開始看不到這一列
 			c.title, c.goneAt = r.title, 0
 			on := r.busy || r.wait
-			if id == conv && (on || stop) { // 點開了、還在跑：交給 app:chatgpt（上一輪寫完還沒熄的也不用留了）
+			if id == conv && (on || stop || mine) { // 點開了、還在跑：交給 app:chatgpt（上一輪寫完還沒熄的也不用留了）
 				if c.gen {
 					s.gptTook = c.genSince
 				}
 				delete(s.bgGPT, id)
 				continue
 			}
-			if c.away && !on && !r.unread && !r.failed {
+			// 側邊欄收起來的期間你看著它寫完，app:chatgpt 算過了（正在看的有時也標未讀）
+			counted := id == conv && it != nil && it.genConv == "" && it.FinishedAt >= gone && strings.EqualFold(it.genView, r.title)
+			if c.away && !on && (counted || !r.unread && !r.failed) {
 				delete(s.bgGPT, id) // 看不到的期間寫完，而且你已經看過
 				continue
 			}

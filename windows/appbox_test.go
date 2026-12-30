@@ -20,10 +20,19 @@ func abWrite(t *testing.T, dir, name, cli string, edge int64, rest string) {
 	t.Helper()
 	os.MkdirAll(dir, 0o755)
 	body := fmt.Sprintf(`{"cliSessionId":%q,"title":"範例對話","lastTurnEdgeAt":%d,%s}`, cli, edge, rest)
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 每次寫的時間都不一樣：同一瞬間寫兩次、大小又一樣時，程式會當成沒變
+	abWrites++
+	mod := time.Now().Add(time.Duration(abWrites) * time.Second)
+	if err := os.Chtimes(p, mod, mod); err != nil {
 		t.Fatal(err)
 	}
 }
+
+var abWrites int
 
 func TestAppBoxFile(t *testing.T) {
 	root := t.TempDir()

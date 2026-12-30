@@ -305,8 +305,8 @@ func TestGPTTwoWindows(t *testing.T) {
 	// 視窗關掉
 	r.gptWins(1000, false, win(8, false, false, "31|甲|", "32|乙|看"))
 	r.want("剩一個", gptAppKey, "完")
-	if len(r.s.items) != 1 || r.s.gptSideWin != 8 {
-		t.Errorf("改看剩下的視窗：%d %v", r.s.gptSideWin, r.s.list())
+	if len(r.s.items) != 1 || r.s.gptMainWin != 8 {
+		t.Errorf("改看剩下的視窗：%d %v", r.s.gptMainWin, r.s.list())
 	}
 }
 
@@ -435,8 +435,8 @@ func TestGPTNewID(t *testing.T) {
 		for i := 0; i < 3; i++ {
 			r.gpt(1000, false, true, "5|範例標題|未", "2|乙|看")
 		}
-		r.want("切走、換編號、改名、寫完全在同一秒", gptA, "完")
-		r.want("只算一次", gptAppKey, "待")
+		r.want("切走、換編號、改名、寫完全在同一秒：跟剛露出來的舊對話分不出來，不猜", gptA, "待")
+		r.want("畫面上的那項不算", gptAppKey, "待")
 	})
 	t.Run("跑了很久才不見的不是換編號", func(t *testing.T) {
 		r := newScanRig(t)

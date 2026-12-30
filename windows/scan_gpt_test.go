@@ -50,7 +50,7 @@ func (r *scanRig) gpt(ms int64, stop, focused bool, rows ...string) {
 
 func (r *scanRig) gptWins(ms int64, focused bool, wins ...gptWin) {
 	r.now += ms
-	r.s.gptApp(r.s.gptPick(wins), focused, false, r.now)
+	r.s.gptApp(r.s.gptPick(wins, r.now), focused, false, r.now)
 	r.s.sweep(r.now)
 }
 
@@ -409,7 +409,7 @@ func TestGPTNewID(t *testing.T) {
 		r := newScanRig(t)
 		r.gpt(0, true, true, "1|甲|看跑", "2|乙|")
 		since := r.now
-		r.gpt(1000, false, true, "5|甲|看", "2|乙|") // 換編號的同時就寫完了
+		r.gpt(4000, false, true, "5|甲|看", "2|乙|") // 中間沒掃到：換了編號，也寫完了
 		r.gpt(2000, false, true, "5|甲|看", "2|乙|")
 		r.want("完成", gptAppKey, "完")
 		if got := r.s.items[gptAppKey].GenSince; got != since {

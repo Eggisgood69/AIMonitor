@@ -299,7 +299,7 @@ func (w *winScanner) scanApp(ai, proc string, procs map[uint32]string, mains map
 		if ai == "claude" {
 			clear(w.bg)
 		} else if ai == "chatgpt" {
-			clear(w.bgGPT)
+			w.gptForget(nil)
 		}
 		return
 	}
@@ -325,7 +325,7 @@ func (w *winScanner) scanApp(ai, proc string, procs map[uint32]string, mains map
 		for _, h := range hs {
 			wins = append(wins, newGPTWin(uintptr(h), h == fg, w.readGPT(h)))
 		}
-		p := w.gptPick(wins)
+		p := w.gptPick(wins, now)
 		w.diag = append(w.diag, gptNote(p.rows))
 		it = w.gptApp(p, focused, hidden, now)
 	default:

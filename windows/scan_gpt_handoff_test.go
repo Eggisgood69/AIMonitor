@@ -425,6 +425,231 @@ func TestGPTWatchedWhileCollapsed(t *testing.T) {
 	}
 }
 
+// 畫面上有輸入框（box = 它的編號，空的 = 讀不到）；沒有給列 = 側邊欄收起來
+func gptBoxed(h uintptr, status, view, box string, rows ...string) func() gptWin {
+	return func() gptWin {
+		w := gptView(h, status, view, rows...)()
+		w.box = box
+		return w
+	}
+}
+
+func TestGPTBox(t *testing.T) {
+	w := newGPTWin(7, true, []uiNode{{typ: uiDocument, name: "甲", id: "42.7.2"}, {typ: uiEdit, id: "42.7.3", class: "search-input"},
+		{typ: uiEdit, id: "42.7.4", class: "ProseMirror ProseMirror-focused"}, {typ: uiEdit, class: "ProseMirror"}, {typ: uiButton, name: "傳送", id: "42.7.5", class: "ProseMirror"}})
+	if w.box != "42.7.4" {
+		t.Errorf("只認輸入訊息的那個：%q", w.box)
+	}
+}
+
+// 側邊欄收起來時看著新對話寫完，App 剛好改了標題（2026-12-31 實測：寫完後 0.3 秒）：不是切走，要亮、要算
+func TestGPTRenamedAsItEnds(t *testing.T) {
+	const run, ok = "app:chatgpt=working*", "app:chatgpt=done*"
+	for _, front := range []string{"前", ""} {
+		for late := range 5 { // 寫完幾秒後才改
+			for _, after := range []string{"看", "看未", "", "未"} { // 再打開側邊欄時的樣子
+				g := newGPTLive(t)
+				name := fmt.Sprintf("%q 晚 %d 秒 %q", front, late, after)
+				g.show(3, gptBoxed(7, front, "ChatGPT", "空白"))
+				g.show(4, gptBoxed(7, front+"停", "你打的那句話", "a"))
+				g.show(6, gptBoxed(7, front+"停", "自動標題", "a"))
+				g.want(name+"：在跑", 0, run)
+				g.show(late, gptBoxed(7, front, "自動標題", "a"))
+				g.show(4, gptBoxed(7, front, "又改了", "a"))
+				g.want(name+"：寫完", 1, ok)
+				other := "2|乙|看"
+				if strings.Contains(after, "看") {
+					other = "2|乙|"
+				}
+				g.show(12, gptAt(7, front, "1|又改了|"+after, other))
+				if g.n != 1 {
+					t.Errorf("%s：打開側邊欄後算了 %d 次", name, g.n)
+				}
+				g.show(2, gptBoxed(7, front, "又改了", "a"))
+				g.show(4, gptBoxed(7, front+"停", "又改了", "a"))
+				g.show(4, gptBoxed(7, front, "再改一次", "a"))
+				g.want(name+"：再問一次", 2, ok)
+			}
+		}
+	}
+}
+
+// 收著側邊欄切回一個快寫完的 Codex 對話，紀錄先寫完、停止鈕才消失、又改標題：不是看著它開始跑的，由紀錄算就好
+func TestGPTCodexBackAsItEnds(t *testing.T) {
+	for late := range 3 {
+		g := newGPTLive(t)
+		g.show(3, gptBoxed(7, "前", "ChatGPT", "空白"))
+		g.event("task_started")
+		g.show(6, gptBoxed(7, "前停", "初稿", "a"))
+		g.show(10, gptBoxed(7, "前", "乙", "b"))
+		g.step(900 * time.Millisecond)
+		g.event("task_complete")
+		g.step(-900 * time.Millisecond)
+		g.show(1, gptBoxed(7, "前停", "甲", "c"))
+		g.show(late, gptBoxed(7, "前", "甲", "c"))
+		g.show(5, gptBoxed(7, "前", "改了", "c"))
+		if g.n != 1 || len(g.s.TakeFinished()) != 1 {
+			t.Errorf("晚 %d 秒：完成 %d 次（要 1）、燈 %q", late, g.n, g.s.Lights())
+		}
+	}
+}
+
+// 看著甲開始跑、切到也在跑的乙、再回到早就寫完的甲：甲的輸入框跟開始時一樣，不能當成剛寫完
+func TestGPTBoxOldRun(t *testing.T) {
+	g := newGPTLive(t)
+	g.show(3, gptBoxed(7, "前", "甲", "a"))
+	g.show(5, gptBoxed(7, "前停", "甲", "a"))
+	g.show(5, gptBoxed(7, "前停", "乙", "b"))
+	g.show(5, gptBoxed(7, "前", "甲", "a"))
+	if g.n != 0 {
+		t.Errorf("完成 %d 次（要 0）", g.n)
+	}
+}
+
+// 看過甲跑完，離開後它又跑一輪（在別的地方送的）、換了標題，回來看著寫完又改標題：這一輪不是看著開始的，由紀錄算就好
+func TestGPTCodexSecondRunUnseen(t *testing.T) {
+	g := newGPTLive(t)
+	g.show(2, gptBoxed(7, "前", "甲", "a"))
+	g.event("task_started")
+	g.show(5, gptBoxed(7, "前停", "甲", "a"))
+	g.event("task_complete")
+	g.show(12, gptBoxed(7, "前", "甲", "a"))
+	g.show(3, gptBoxed(7, "前", "乙", "b"))
+	g.event("task_started")
+	g.show(10, gptBoxed(7, "前", "乙", "b"))
+	g.step(900 * time.Millisecond)
+	g.event("task_complete")
+	g.step(-900 * time.Millisecond) // 紀錄比畫面早一點寫完
+	g.show(1, gptBoxed(7, "前停", "丙", "a"))
+	g.show(5, gptBoxed(7, "前", "改了", "a"))
+	if g.n != 2 {
+		t.Errorf("完成 %d 次（要 2）、燈 %q", g.n, g.s.Lights())
+	}
+}
+
+// 整輪畫面標題都是「ChatGPT」、寫完才有標題：配不到 Codex 紀錄，由紀錄算就好
+func TestGPTCodexNoTitleYet(t *testing.T) {
+	for late := range 3 {
+		g := newGPTLive(t)
+		g.show(4, gptBoxed(7, "前", "ChatGPT", "空白"))
+		g.event("task_started")
+		g.show(6, gptBoxed(7, "前停", "ChatGPT", "a"))
+		g.event("task_complete")
+		g.show(late, gptBoxed(7, "前", "ChatGPT", "a"))
+		g.show(5, gptBoxed(7, "前", "自動標題", "a"))
+		if g.n != 1 {
+			t.Errorf("晚 %d 秒：完成 %d 次（要 1）、燈 %q", late, g.n, g.s.Lights())
+		}
+	}
+}
+
+// 側邊欄打開時，列比畫面早一拍知道寫完、改了標題：不會畫面算一次、列又算一次
+func TestGPTRowRenamedFirst(t *testing.T) {
+	for _, box := range []string{"", "a"} {
+		g := newGPTLive(t)
+		g.show(12, gptAt(7, "前", "1|甲|跑", "2|乙|看"))
+		g.show(4, gptClosed(7, "前", "乙"))
+		g.show(5, gptBoxed(7, "前停", "甲", box))
+		g.show(1, gptBoxed(7, "前", "甲", box, "1|改了|看未", "2|乙|"))
+		g.show(4, gptBoxed(7, "前", "改了", box, "1|改了|看", "2|乙|"))
+		if g.n != 1 {
+			t.Errorf("編號 %q：完成 %d 次（要 1）、燈 %q", box, g.n, g.s.Lights())
+		}
+	}
+}
+
+// 回到在背景跑的 Codex 對話，但認不出是哪一個（專案收起來只剩別的列；離開的時候改了標題）：寧可少算，不能畫面算一次、紀錄又算一次
+func TestGPTCodexBackUnknown(t *testing.T) {
+	for _, x := range []struct {
+		name, view string
+		rows       []string // 離開後側邊欄還剩哪些列
+	}{{"專案收起來", "甲", []string{"2|乙|看"}}, {"離開時改了標題", "自動標題", nil}, {"兩樣都有", "自動標題", []string{"2|乙|看"}}} {
+		for late := range 3 {
+			g := newGPTLive(t)
+			g.show(3, gptAt(7, "前", "1|甲|", "2|乙|看"))
+			g.event("task_started")
+			g.show(6, gptAt(7, "前停", "1|甲|看跑", "2|乙|"))
+			g.show(6, gptAt(7, "前", "1|甲|跑", "2|乙|看"))
+			g.show(4, gptBoxed(7, "前", "乙", "b", x.rows...))
+			var rows []string
+			for _, r := range x.rows {
+				rows = append(rows, strings.TrimSuffix(r, "看"))
+			}
+			g.show(late, gptBoxed(7, "前", x.view, "a", rows...)) // 停止鈕晚一秒才出現
+			g.show(5, gptBoxed(7, "前停", x.view, "a", rows...))
+			g.event("task_complete")
+			g.show(4, gptBoxed(7, "前", "又改了", "a", rows...))
+			if g.n != 1 || len(g.s.TakeFinished()) != 1 {
+				t.Errorf("%s、晚 %d 秒：完成 %d 次（要 1）、燈 %q", x.name, late, g.n, g.s.Lights())
+			}
+		}
+	}
+}
+
+// 標題變了、輸入框也不是同一個（或讀不到、剛整個重新載入）：可能是你切走了，不算寫完。
+// 標題沒變就還是同一個，不管輸入框：Codex 模式切走再切回來，輸入框會換一個（實測）
+func TestGPTBoxOnlyProvesSame(t *testing.T) {
+	for _, x := range []struct {
+		name, run, box, view string
+		reload               bool
+		n                    int
+	}{
+		{"切到別的對話", "a", "b", "乙", false, 0},
+		{"切到空白新對話", "a", "b", "ChatGPT", false, 0},
+		{"寫完後讀不到輸入框", "a", "", "乙", false, 0},
+		{"一直讀不到輸入框", "", "", "乙", false, 0},
+		{"寫完時整個重新載入", "a", "a", "乙", true, 0},
+		{"標題沒變、輸入框換了", "a", "b", "甲", false, 1},
+		{"標題沒變、讀不到輸入框", "a", "", "甲", false, 1},
+	} {
+		g := newGPTLive(t)
+		g.show(2, gptBoxed(7, "前", "甲", x.run))
+		g.show(6, gptBoxed(7, "前停", "甲", x.run))
+		if x.reload {
+			g.show(1, func() gptWin { return gptWin{h: 7, front: true} })
+		}
+		g.show(12, gptBoxed(7, "前", x.view, x.box))
+		if g.n != x.n {
+			t.Errorf("%s：完成 %d 次（要 %d）", x.name, g.n, x.n)
+		}
+	}
+}
+
+// 切走那一刻標題剛好讀不到；標題只改了大小寫
+func TestGPTBoxOddTitles(t *testing.T) {
+	g := newGPTLive(t)
+	g.show(2, gptBoxed(7, "前", "甲", "a"))
+	g.show(6, gptBoxed(7, "前停", "甲", "a"))
+	g.show(1, gptBoxed(7, "前", "", "a"))
+	g.show(5, gptBoxed(7, "前", "乙", "b"))
+	if g.n != 0 {
+		t.Errorf("切走了：完成 %d 次（要 0）", g.n)
+	}
+	g = newGPTLive(t)
+	g.show(2, gptBoxed(7, "前", "Demo", "a"))
+	g.show(6, gptBoxed(7, "前停", "Demo", "a"))
+	g.show(5, gptBoxed(7, "前", "demo", "a"))
+	g.want("只改大小寫", 1, "app:chatgpt=done*")
+}
+
+// 兩個視窗：不在前景的那個寫完時改了標題
+func TestGPTRenamedInOtherWindow(t *testing.T) {
+	for _, front := range []bool{true, false} {
+		g := newGPTLive(t)
+		a, b := "停", "前"
+		if front {
+			a, b = "前停", ""
+		}
+		g.show(3, gptBoxed(7, strings.TrimSuffix(a, "停"), "ChatGPT", "空白"), gptBoxed(8, b, "乙", "b"))
+		g.show(12, gptBoxed(7, a, "甲", "a"), gptBoxed(8, b, "乙", "b"))
+		g.show(1, gptBoxed(7, strings.TrimSuffix(a, "停"), "甲", "a"), gptBoxed(8, b, "乙", "b"))
+		g.show(4, gptBoxed(7, strings.TrimSuffix(a, "停"), "改了", "a"), gptBoxed(8, b, "乙", "b"))
+		if g.n != 1 {
+			t.Errorf("前景 %v：完成 %d 次（要 1）", front, g.n)
+		}
+	}
+}
+
 // 兩個視窗不同步：「處理中」「未讀」、停止鈕只出現在送出的那個視窗（2026-12-29 實測）
 func TestGPTWindowsNotSynced(t *testing.T) {
 	idle := gptAt(7, "", "1|甲|看", "2|乙|", "3|丙|")

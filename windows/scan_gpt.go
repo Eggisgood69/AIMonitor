@@ -6,6 +6,7 @@ package main
 //   - 標題會變：你打的那句話 → 寫到一半換成自動標題 → 寫完一兩秒後可能再改一次；同名的對話也很常見
 //   - 編號在改名、寫完、側邊欄收合再打開時都不變；只有剛送出的一秒內會換一次（gptRelink 用標題接回來）
 //   - 正在看的那一列，標題按鈕的 aria-current 是 page
+//   - 側邊欄收起來時看不到列，只剩標題；標題變了是改名還是切走，看輸入框的編號（gptBox）
 // 畫面上照順序是：列（ListItem，名稱 = [未讀]標題[待核准]）→ 標題按鈕 → 在跑時的狀態「處理中」→ 釘選、封存按鈕
 
 import (
@@ -160,13 +161,37 @@ type gptWin struct {
 	view  string
 	rows  []gptRow
 	names []string // 按鈕
+	box   string   // 輸入框的編號
 }
 
 func newGPTWin(h uintptr, front bool, nodes []uiNode) gptWin {
 	w := gptWin{h: h, front: front}
 	w.view, w.rows = gptRead(nodes) // 要先讀：會標出哪些按鈕是標題
-	w.names = buttonNames(nodes)
+	w.names, w.box = buttonNames(nodes), gptBox(nodes)
 	return w
+}
+
+// 輸入框的編號：看著同一個對話時，寫完、改標題都不變，切到別的對話一定不一樣（2026-12-31 實測，ChatGPT、Codex 模式都是）。
+// 只能用來確定「還是同一個」：Codex 模式切走再切回來會換一個，不一樣不代表切走了。別的輸入框（搜尋、改名）不是這個 class
+func gptBox(nodes []uiNode) string {
+	var ids []string
+	for _, e := range nodes {
+		if e.typ == uiEdit && e.id != "" && strings.Contains(e.class, "ProseMirror") {
+			ids = append(ids, e.id)
+		}
+	}
+	return strings.Join(ids, " ")
+}
+
+// 能不能靠輸入框認畫面上的對話。看得到正在看的那一列就用列的編號；有看不到的背景對話還在跑，
+// 畫面上的可能就是它（改了標題認不出來），它（或 Codex 紀錄）會自己算，再算就算兩次：寧可少算
+func (s *scanner) gptBoxOnly(rows []gptRow) bool {
+	for id, c := range s.bgGPT {
+		if c.gen && !slices.ContainsFunc(rows, func(r gptRow) bool { return r.id == id }) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(rows, func(r gptRow) bool { return r.cur })
 }
 
 // 一個視窗這一次的畫面：背景對話各一項，畫面上的那個是 app:chatgpt（第二個以後的視窗是 app:chatgpt:win:<代號>）。
@@ -187,10 +212,16 @@ func (s *scanner) gptApp(w gptWin, focused bool, look string, hidden bool, now i
 			it.Gen, it.Review, it.genOffAt = false, false, 0
 		}
 		s.gptSide("", w.rows, focused, look, hidden, now)
-		it.Focused, it.Hidden, it.seen = focused, hidden, now
+		it.Focused, it.Hidden, it.seen, it.genBox = focused, hidden, now, ""
 		return
 	}
 	s.gptBadAt = 0
+	last := scanItem{}
+	if it := s.items[s.gptItem]; it != nil {
+		if last = *it; w.box != "" && w.box == it.genBox && w.view != "" && !gptBlank(it.genView) && s.gptBoxOnly(w.rows) {
+			it.genView = s.same(w.view) // 還是在跑（或剛寫完）的那個對話，只是改了標題
+		}
+	}
 	if rows := w.rows; look != "" {
 		if len(rows) == 0 {
 			rows = s.gptRows
@@ -219,6 +250,15 @@ func (s *scanner) gptApp(w gptWin, focused bool, look string, hidden bool, now i
 	if c := s.gptTook; c != nil && it.Gen {
 		it.GenSince, it.mark = c.genSince, c.mark // 點開一個早就在跑的：用它的開始時間，不是上一個對話的（codex.go 用開始時間配對）
 	}
+	if start := it.GenSince == now; it.Gen && it.genOffAt == 0 {
+		// 只記看著它開始跑的（空白新對話送出後輸入框會換一個）。點開時就在跑的不記：可能是背景的 Codex 對話，紀錄會自己算
+		if gptBlank(last.View) || start && w.box == last.box {
+			it.genBox = w.box
+		} else if start || w.box != it.genBox {
+			it.genBox = ""
+		}
+	}
+	it.box = w.box
 	it.Hidden = hidden
 }
 

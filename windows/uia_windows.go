@@ -187,7 +187,7 @@ func newUIA() (*uia, error) {
 	u.walker = keep(u.auto.get(uiaRawViewWalker))
 	u.btn, u.edit, u.doc = any(uiButton), any(uiEdit), any(uiDocument)
 	u.claude, u.side = any(uiButton, uiStatusBar, uiRadioButton), any(uiStatusBar, uiRadioButton)
-	u.gpt = any(uiButton, uiStatusBar, uiListItem, uiImage, uiDocument)
+	u.gpt = any(uiButton, uiStatusBar, uiListItem, uiImage, uiDocument, uiEdit)
 	u.itemCache = cache(propName, propControlType, propIsOffscreen, propClassName, propIsSelected, propToggleState)
 	u.gptCache = cache(propName, propControlType, propIsOffscreen, propClassName, propIsSelected, propToggleState, propRuntimeID, propAria)
 	u.docCache = cache(propValue, 30001 /* BoundingRectangle */)
@@ -273,10 +273,10 @@ func (e *comObj) node() uiNode {
 	return n
 }
 
-// find(…, gptCache) 拿到的：多了列的編號、是不是正在看的
+// find(…, gptCache) 拿到的：多了列、輸入框的編號、是不是正在看的
 func (e *comObj) gptNode() uiNode {
 	n := e.node()
-	if n.typ == uiListItem || n.typ == uiDocument {
+	if n.typ == uiListItem || n.typ == uiDocument || n.typ == uiEdit {
 		n.id = e.cachedInts(propRuntimeID)
 	}
 	if n.typ == uiListItem || n.typ == uiButton {

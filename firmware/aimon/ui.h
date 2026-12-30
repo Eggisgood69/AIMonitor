@@ -92,6 +92,7 @@ struct Frame {
   St st = S_IDLE;
   String msg;
   String note; uint8_t noteKind = 0;      // 額度重置提醒：1 = 即將重置（黃）、2 = 已重置（綠）
+  String upd;                             // 電腦端有新版：版本號（只在時鐘頁顯示）
   float p5 = -1, pw = -1;
   uint32_t r5 = 0, rw = 0;
   bool longOnly = false;                  // 沒有 5 小時額度：p5 / r5 放的是每週的（longQuotaOnly）
@@ -903,6 +904,11 @@ static void drawClock(uint32_t ms, bool pageMode) {
     if (left.length()) snprintf(buf, sizeof buf, "%d%%  ·  %s", (int)(g_frame.p5 + 0.5f), left.c_str());
     else snprintf(buf, sizeof buf, "%d%%", (int)(g_frame.p5 + 0.5f));
     logoLine(buf, yD + SI(30));
+  }
+  if (pageMode && linkAlive() && g_frame.upd.length()) {   // 電腦端有新版：只在時鐘頁，不亮燈、螢幕保護也不顯示
+    char v[32];
+    snprintf(v, sizeof v, "UPDATE %s", g_frame.upd.c_str());
+    text(v, CX, yD + SI(hasQ ? 53 : 33), C_LABEL2, &fTiny.font);
   }
 }
 

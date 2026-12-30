@@ -28,7 +28,7 @@
 #include "config.h"
 #include <Preferences.h>
 #include <FFat.h>        // AMOLED 自訂動畫存檔（anim.h）
-#define FW_VERSION "1.13.1"
+#define FW_VERSION "1.13.2"
 
 // arduino-cli 自動產生的函式原型會插在第一個函式之前，先宣告 pollReader 參數用到的型別
 struct LineReader;
@@ -638,6 +638,7 @@ static void handleLine(Stream* src, const String& line) {
   f.st = parseSt(doc["st"] | "idle");
   f.msg = (const char*)(doc["msg"] | "");
   f.note = (const char*)(doc["note"] | "");
+  f.upd = (const char*)(doc["upd"] | "");
   { const char* nk = doc["nk"] | ""; f.noteKind = !strcmp(nk, "reset") ? 2 : (f.note.length() ? 1 : 0); }
   if (doc["p5"].is<float>()) f.p5 = doc["p5"].as<float>();
   if (doc["pw"].is<float>()) f.pw = doc["pw"].as<float>();

@@ -565,6 +565,7 @@ func TestGPTWithCodexLog(t *testing.T) {
 		scan *scanRig
 		s    *State
 		view string   // 側邊欄收起來時的畫面標題
+		box  string   // 輸入框的編號
 		n    int      // 完成幾次
 		seen []string // 亮過的燈（連續一樣的只記一次）
 	}
@@ -582,7 +583,7 @@ func TestGPTWithCodexLog(t *testing.T) {
 			if stop {
 				names = []string{"停止"}
 			}
-			g.scan.gptWins(0, true, gptWin{h: 1, front: true, view: g.view, names: names})
+			g.scan.gptWins(0, true, gptWin{h: 1, front: true, view: g.view, names: names, box: g.box})
 		} else {
 			g.scan.gpt(0, stop, true, rows...)
 		}
@@ -747,6 +748,30 @@ func TestGPTWithCodexLog(t *testing.T) {
 		turn("寫一篇範例", "範例標題", "範例標題", "範例標題")
 		turn("再改一次", "再改一次", "再改一次")
 		want(g, 2, work+"*", done+"*", "", work+"*", done+"*", "")
+	})
+	t.Run("側邊欄一直收著：寫完那一刻改名，只算一次", func(t *testing.T) {
+		for late := range 4 {
+			g := setup(t)
+			g.box = "a"
+			for turn := 1; turn <= 2; turn++ {
+				g.event("task_started")
+				g.view = fmt.Sprintf("第 %d 句", turn)
+				for range 5 {
+					step(g, 1000, true)
+				}
+				g.event("task_complete")
+				for range late {
+					step(g, 1000, false)
+				}
+				g.view = fmt.Sprintf("第 %d 個標題", turn)
+				for range 12 {
+					step(g, 1000, false)
+				}
+			}
+			if got := len(g.s.TakeFinished()); g.n != 2 || got != 2 || strings.Contains(fmt.Sprint(g.seen), "app:") {
+				t.Errorf("晚 %d 秒改名：完成 %d 次、統計 %d 次（要 2）、亮過 %q", late, g.n, got, g.seen)
+			}
+		}
 	})
 	t.Run("看著寫完、切到空白新對話", func(t *testing.T) {
 		g := setup(t)

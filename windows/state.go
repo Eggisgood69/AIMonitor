@@ -95,6 +95,7 @@ type Frame struct {
 	D        [][]interface{} `json:"d,omitempty"`    // 今日統計 [[ai, 次數, 秒數], ...]
 	Note     string          `json:"note,omitempty"` // 額度重置提醒（螢幕上的短字）
 	NK       string          `json:"nk,omitempty"`   // soon / reset
+	Upd      string          `json:"upd,omitempty"`  // 電腦端有新版：版本號，螢幕只在時鐘頁顯示（韌體 1.13.2 起）
 	quota    string          // 這個畫面的額度是哪一份（Item.quotaKey），不送給螢幕
 }
 

@@ -76,7 +76,7 @@ type uiNode struct {
 	off         bool // 捲到畫面外
 	sel         bool // 選取中（模式按鈕）
 
-	id  string // 列的編號（只有 ChatGPT App 有）
+	id  string // 列、輸入框的編號（只有 ChatGPT App 有）
 	cur bool   // 正在看的（只有 ChatGPT App 有）
 
 	title bool // 對話標題的按鈕，不是控制按鈕（只有 ChatGPT App 有）
@@ -131,6 +131,8 @@ type scanItem struct {
 	genOffAt int64
 	genView  string
 	genConv  string
+	box      string   // 上一次輸入框的編號（只有 ChatGPT App 有）
+	genBox   string   // 看著它開始跑的那個對話的輸入框，空的 = 不是看著開始的
 	mark     *gptMark // 這次生成是哪個視窗的（scan_gpt_wins.go）
 	retries  int
 }

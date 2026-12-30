@@ -29,7 +29,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const version = "1.19.18"
+const version = "1.19.19"
 const releaseYear = "2026"
 const author = "Jeff Lee"
 const appTitle = "AI 狀態指示燈"
@@ -1007,6 +1007,7 @@ func pushFrame(force bool) {
 	f.Led = settings.Led
 	settingsMu.Unlock()
 	f.Note, f.NK = currentNote(f.quota)
+	f.Upd = updateAvailable()
 	if stats != nil {
 		f.D = stats.Today()
 	}

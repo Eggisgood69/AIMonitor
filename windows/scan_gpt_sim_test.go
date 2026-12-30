@@ -15,6 +15,7 @@ type gptPlay struct {
 	change bool // 會換編號、改名
 	synced bool // 每個視窗都看得到「處理中」「未讀」；現在的 App 只有送出的那個視窗看得到
 	folded bool // 會收起、打開側邊欄
+	noBox  bool // 讀不到輸入框的編號
 	hidden bool // 有的列會不見、又出現
 	unique bool // 沒有同名的
 	other  bool // 會切到別的程式
@@ -41,9 +42,11 @@ func TestGPTRandom(t *testing.T) {
 		{gptPlay{wins: 2, change: true, fresh: true}, 3, 80}, // 剛開的視窗 8 秒內又送出同名的：分不出來，當成同一個
 		{gptPlay{wins: 2, change: true, other: true, unique: true}, 0, 6},
 		{gptPlay{wins: 2, change: true, broken: true, fresh: true, unique: true}, 3, 20},
-		{gptPlay{wins: 1, change: true, folded: true, unique: true}, 1, seeds},
+		{gptPlay{wins: 1, change: true, folded: true, unique: true}, 0, 167},
+		{gptPlay{wins: 1, change: true, folded: true, unique: true, noBox: true}, 1, seeds},
 		{gptPlay{wins: 1, change: true, hidden: true, unique: true}, 1, seeds},
-		{gptPlay{wins: 2, change: true, folded: true, unique: true}, 1, seeds},
+		{gptPlay{wins: 2, change: true, folded: true, unique: true}, 0, 132},
+		{gptPlay{wins: 2, change: true, folded: true, unique: true, noBox: true}, 1, seeds},
 		{gptPlay{wins: 2, change: true, hidden: true, unique: true}, 1, seeds},
 		{gptPlay{wins: 2, change: true, folded: true, hidden: true}, 30, 2 * seeds}, // 1.19.16 也是 29
 	} {
@@ -208,7 +211,11 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 				list = append(list, gptWin{h: uintptr(w + 7), front: w == front && !back})
 				stable = 0
 			} else {
-				list = append(list, gptView(uintptr(w+7), status, title, rows...)())
+				x := gptView(uintptr(w+7), status, title, rows...)()
+				if !p.noBox && v != blank {
+					x.box = fmt.Sprintf("42.%d.box%d", w+7, v)
+				}
+				list = append(list, x)
 			}
 			line += fmt.Sprintf("  窗%d%s 看=%d %v\n", w+7, status, v, rows)
 		}
@@ -235,6 +242,13 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 		c := cs[k]
 		c.run, c.idle, stable = false, 0, 0
 		truth++
+		if p.folded && p.change && rnd.Intn(2) == 0 { // 寫完那一刻 App 常改標題
+			for w := range view {
+				if c.knows[w] {
+					c.titles[w] += "完"
+				}
+			}
+		}
 		for w := range view {
 			c.unread[w] = c.knows[w] && (view[w] != k || w != front && !p.synced || rnd.Intn(3) == 0) // App 有時正在看的也標未讀
 			if c.lists[w] || c.lag == 0 {                                                             // 別的視窗這時才更新

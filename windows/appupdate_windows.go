@@ -114,7 +114,7 @@ func checkForUpdate() {
 	}
 }
 
-// 有新版就回傳版本號（系統匣用）
+// 有新版就回傳版本號（系統匣、螢幕的時鐘頁用）
 func updateAvailable() string {
 	if !updateCheckEnabled() {
 		return ""

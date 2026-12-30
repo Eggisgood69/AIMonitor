@@ -36,7 +36,6 @@ const (
 	arrGet           = 4
 	cacheAddProperty = 3 // IUIAutomationCacheRequest
 	walkParent       = 3 // IUIAutomationTreeWalker
-	walkFirstChild   = 4
 	walkPrevSibling  = 7
 
 	accLocation = 22 // IAccessible
@@ -354,10 +353,6 @@ func (e *comObj) area() float64 {
 }
 func (u *uia) parent(e *comObj) *comObj {
 	p, _ := u.walker.get(walkParent, uintptr(unsafe.Pointer(e)))
-	return p
-}
-func (u *uia) firstChild(e *comObj) *comObj {
-	p, _ := u.walker.get(walkFirstChild, uintptr(unsafe.Pointer(e)))
 	return p
 }
 func (u *uia) prevSibling(e *comObj) *comObj {

@@ -17,6 +17,8 @@ type gptPlay struct {
 	folded bool // 會收起、打開側邊欄
 	hidden bool // 有的列會不見、又出現
 	unique bool // 沒有同名的
+	other  bool // 會切到別的程式
+	broken bool // 有的視窗會有幾秒整個讀不到
 	fresh  bool // 會送出新對話（常跟別的同名），跑到一半會「在新視窗中開啟」、也會關掉視窗
 }
 
@@ -36,7 +38,9 @@ func TestGPTRandom(t *testing.T) {
 		{gptPlay{wins: 2, change: true}, 0, 6},
 		{gptPlay{wins: 2, change: true, synced: true}, 0, 6},
 		{gptPlay{wins: 2, change: true, fresh: true, unique: true}, 0, 6},
-		{gptPlay{wins: 2, change: true, fresh: true}, 10, 40}, // 同時好幾個同名的在跑，又一直開新視窗：分不出來時當成同一個
+		{gptPlay{wins: 2, change: true, fresh: true}, 3, 80}, // 剛開的視窗 8 秒內又送出同名的：分不出來，當成同一個
+		{gptPlay{wins: 2, change: true, other: true, unique: true}, 0, 6},
+		{gptPlay{wins: 2, change: true, broken: true, fresh: true, unique: true}, 3, 20},
 		{gptPlay{wins: 1, change: true, folded: true, unique: true}, 1, seeds},
 		{gptPlay{wins: 1, change: true, hidden: true, unique: true}, 1, seeds},
 		{gptPlay{wins: 2, change: true, folded: true, unique: true}, 1, seeds},
@@ -93,14 +97,15 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 		names[1] = "戊"
 	}
 	var cs []*simConv
-	var order [][]int // 每個視窗的排列順序
-	var view, load []int
-	opened := int64(0) // 上次「在新視窗中開啟」的時間
+	var order [][]int           // 每個視窗的排列順序
+	var view, load, first []int // 每個視窗在看哪個、還要幾秒才載入完、打開時是哪個
+	opened := int64(0)          // 上次「在新視窗中開啟」的時間
 	var folded, closed []bool
-	front, stable := 0, 0
+	front, stable, back := 0, 0, false
+	bad := map[int]int{} // 哪個視窗還有幾秒讀不到
 	addWin := func(k int) {
 		w := len(view)
-		view, load, folded, closed = append(view, k), append(load, 0), append(folded, false), append(closed, false)
+		view, load, first, folded, closed = append(view, k), append(load, 0), append(first, k), append(folded, false), append(closed, false)
 		order = append(order, nil)
 		for j, c := range cs {
 			c.titles, c.lists, c.knows, c.unread = append(c.titles, c.titles[max(c.by, 0)]), append(c.lists, true), append(c.knows, false), append(c.unread, false)
@@ -172,7 +177,7 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 					}
 					title, run = "新對話", true
 				}
-				if load[w] == 1 && k == v {
+				if load[w] == 1 && k == first[w] {
 					title = "你打的那句話"
 				}
 				row := fmt.Sprintf("%d|%s|", w*1000+k*10+c.ver, title)
@@ -187,11 +192,11 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 				rows = append(rows, row)
 			}
 			status, title := "", "ChatGPT"
-			if w == front {
+			if w == front && !back {
 				status = "前"
 			}
 			if v != blank && load[w] < 3 {
-				if title = cs[v].titles[w]; load[w] > 0 {
+				if title = cs[v].titles[w]; load[w] > 0 && v == first[w] {
 					title = "你打的那句話"
 				}
 				if cs[v].run && cs[v].knows[w] {
@@ -199,10 +204,15 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 				}
 			}
 			load[w] = max(load[w]-1, 0)
-			list = append(list, gptView(uintptr(w+7), status, title, rows...)())
+			if bad[w]--; bad[w] >= 0 {
+				list = append(list, gptWin{h: uintptr(w + 7), front: w == front && !back})
+				stable = 0
+			} else {
+				list = append(list, gptView(uintptr(w+7), status, title, rows...)())
+			}
 			line += fmt.Sprintf("  窗%d%s 看=%d %v\n", w+7, status, v, rows)
 		}
-		s.gptApp(s.gptPick(list, now), true, false, now)
+		s.gptScan(list, !back, false, now)
 		s.sweep(now)
 		got += len(st.ApplyScan(s.list()))
 		over = max(over, got-truth) // 真的寫完後才會算：過程中一超過就是多算
@@ -213,7 +223,7 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 				run++
 			}
 		}
-		if n := strings.Count(lights, "=working"); n != run && stable > 3 && now-opened > gptWinLoad { // 剛開的視窗先不看，在那裡送出的晚幾秒才亮
+		if n := strings.Count(lights, "=working"); n != run && stable > 3 && now-opened > gptWinLoad+1000 { // 剛開的視窗先不看，在那裡送出的晚幾秒才亮
 			wrong++
 			line += fmt.Sprintf("  燈數不對：%d 個在跑，亮 %d 個\n", run, n)
 		}
@@ -253,7 +263,11 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 		}
 		k := rnd.Intn(len(cs))
 		c := cs[k]
-		switch e := rnd.Intn(20); {
+		e := rnd.Intn(20)
+		if back && (e < 3 || e >= 5 && e <= 8 || e >= 11 && e <= 16) {
+			e = 19 // 在看別的程式：不會操作 ChatGPT App
+		}
+		switch {
 		case e < 3:
 			if v := view[front]; v != blank && load[front] == 0 && !cs[v].run && cs[v].idle > 3 {
 				send(v)
@@ -308,6 +322,10 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 				}
 				opened = now
 			}
+		case e == 17 && p.other:
+			back = !back
+		case e == 18 && p.broken:
+			bad[rnd.Intn(len(view))] = 1 + rnd.Intn(4)
 		case e == 16 && p.fresh && p.wins > 1:
 			// 關掉一個不是送出在跑的視窗（關掉送出的那個視窗，別的視窗不知道它在跑，本來就會熄燈）
 			w, open := rnd.Intn(len(view)), 0
@@ -328,6 +346,7 @@ func (p gptPlay) run(seed int64, trace func(line string)) (got, truth, over, wro
 		c.renumber, c.hidden = false, false
 	}
 	clear(folded)
+	clear(bad)
 	for range 6 {
 		scan()
 	}

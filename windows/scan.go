@@ -131,7 +131,7 @@ type scanItem struct {
 	genOffAt int64
 	genView  string
 	genConv  string
-	badWas   bool // 跑的時候就有失敗標記（scan_gpt.go）
+	mark     *gptMark // 這次生成是哪個視窗的（scan_gpt_wins.go）
 	retries  int
 }
 
@@ -146,7 +146,8 @@ type bgChat struct {
 	// 以下只有 ChatGPT App 用
 	title  string
 	failed bool
-	goneAt int64 // 從什麼時候開始看不到這一列
+	goneAt int64    // 從什麼時候開始看不到這一列
+	mark   *gptMark // 這次生成是哪個視窗的（scan_gpt_wins.go）
 }
 
 type scanner struct {
@@ -154,17 +155,13 @@ type scanner struct {
 	bg    map[string]*bgChat // Claude App 背景對話：標題 → 狀態
 	bgGPT map[string]*bgChat // ChatGPT App 背景對話：那一列的編號 → 狀態（scan_gpt.go）
 
-	gptRows    []gptRow                      // 上一次看到的列（每個視窗合起來的）
-	gptIDs     map[uintptr]map[string]string // 每個視窗看過的列：它的編號 → 第一次認得時的編號
-	gptViews   map[uintptr]gptLook           // 每個視窗上一次正在看的
-	gptSince   map[uintptr]int64             // 每個視窗什麼時候開始看到的
-	gptRunIn   map[string]uintptr            // 在跑的對話是哪個視窗送出的
-	gptLost    bool                          // 正在看的對話在別的視窗跑，但那個視窗現在看不到它
-	gptSeen    int64                         // 正在看的那個在跑的，上一次看到它那一列是什麼時候
-	gptRanAt   int64                         // 上一次有視窗在跑是什麼時候（不算剛開的）
-	gptMainWin uintptr                       // 上一次看的視窗（gptPick）
-	gptBadAt   int64                         // 從什麼時候開始整個讀不到
-	gptTook    int64                         // 這一次剛點開一個在跑的背景對話：它的開始時間
+	gptRows    []gptRow   // 上一次看到的列
+	gptSeen    int64      // 正在看的那個在跑的，上一次看到它那一列是什麼時候
+	gptMainWin uintptr    // 上一次看的視窗
+	gptPanes   []*gptPane // 開著的視窗，照打開的先後（scan_gpt_wins.go）
+	gptItem    string     // 畫面上那個對話的 key
+	gptBadAt   int64      // 從什麼時候開始整個讀不到
+	gptTook    *bgChat    // 這一次剛點開的背景對話，還在跑
 
 	mode         string // Claude App 目前的模式：chat / code / 空的 = 讀不到
 	modeSince    int64
@@ -183,7 +180,7 @@ type scanner struct {
 }
 
 func newScanner() *scanner {
-	return &scanner{items: map[string]*scanItem{}, bg: map[string]*bgChat{}, bgGPT: map[string]*bgChat{}, gptIDs: map[uintptr]map[string]string{}, gptViews: map[uintptr]gptLook{}, gptSince: map[uintptr]int64{}, gptRunIn: map[string]uintptr{}, spell: map[string]string{}}
+	return &scanner{items: map[string]*scanItem{}, bg: map[string]*bgChat{}, bgGPT: map[string]*bgChat{}, gptItem: gptAppKey, spell: map[string]string{}}
 }
 
 // 只差大小寫的標題當成同一個對話（改名、畫面和側邊欄的寫法不同）：一律換成第一次看到的寫法再比
@@ -209,14 +206,6 @@ func (s *scanner) same(title string) string {
 		s.spell[low] = title
 	}
 	return s.spell[low]
-}
-
-func (s *scanner) sameAll(m map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(m))
-	for k := range m {
-		out[s.same(k)] = true
-	}
-	return out
 }
 
 // 停止按鈕會短暫消失，要連續消失這麼久才算真的結束

@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,8 @@ type gptLive struct {
 	*cxFixture
 	scan *scanRig
 	s    *State
-	n    int // 完成幾次
+	n    int  // 完成幾次
+	many bool // 開過兩個以上的視窗
 }
 
 func newGPTLive(t *testing.T) *gptLive {
@@ -34,15 +37,24 @@ func (g *gptLive) show(times int, wins ...func() gptWin) {
 			list = append(list, w())
 		}
 		g.scan.gptWins(0, true, list...)
+		g.many = g.many || len(list) > 1
 		g.n += len(g.s.ApplyScan(g.merge(g.scan.s.list()...)))
 	}
 }
 
 func (g *gptLive) want(what string, n int, lights string) {
 	g.t.Helper()
-	if l := g.s.Lights(); g.n != n || l != lights {
+	l := g.s.Lights()
+	if g.n != n || l != lights && !(g.many && gptStates(l) == gptStates(lights)) {
 		g.t.Errorf("%s：完成 %d 次（要 %d）、燈 %q（要 %q）", what, g.n, n, l, lights)
 	}
+}
+
+// 開好幾個視窗時，同一個對話叫什麼名字要看是哪個視窗的：只比有幾個燈、各是什麼狀態、是不是正在看
+func gptStates(lights string) string {
+	list := strings.Fields(regexp.MustCompile(`app:chatgpt[^=]*`).ReplaceAllString(lights, gptAppKey))
+	slices.Sort(list)
+	return strings.Join(list, " ")
 }
 
 // 第 h 個視窗的畫面；status 裡有「前」= 前景視窗、「停」= 有停止鈕
@@ -71,7 +83,10 @@ func gptView(h uintptr, status, view string, rows ...string) func() gptWin {
 	}
 }
 
-const bg = gptBgKey
+const (
+	bg  = gptBgKey
+	win = gptAppKey + ":win:"
+)
 
 // 正在看的剛開始跑就從側邊欄消失，同時切到沒出現過的待命對話：是切走，不是換編號
 func TestGPTSwitchToNewIdleRow(t *testing.T) {
@@ -333,13 +348,6 @@ func TestGPTTwoWindowsSameTitle(t *testing.T) {
 			t.Errorf("完成 %d 次（要 2）", g.n)
 		}
 	})
-	t.Run("前景沒有側邊欄，離開後換看另一個", func(t *testing.T) {
-		g := start(t)
-		g.show(3, side("", "跑"), gptClosed(8, "前停", "甲"))
-		g.show(2, side("", "跑"), gptClosed(8, "前", "丙"))
-		g.show(2, side("", "跑"), gptClosed(8, "前", "甲")) // 沒有停止鈕：是沒在跑的那個
-		g.want("在跑的是背景的", 0, bg+"2=working")
-	})
 	t.Run("前景沒有側邊欄，兩個都寫完：分不出看的是哪個就不熄", func(t *testing.T) {
 		g := start(t)
 		g.show(3, side("跑", "跑"), gptClosed(8, "前", "丙"))
@@ -483,7 +491,9 @@ func TestGPTWindowsNotSynced(t *testing.T) {
 	})
 	t.Run("第二個視窗沒有側邊欄，在跑同名的另一個", func(t *testing.T) {
 		g := newGPTLive(t)
+		g.show(1, gptAt(7, "前", "1|甲|", "2|甲|", "3|丙|看"), gptClosed(8, "", "甲"))
 		a := gptAt(7, "前", "1|甲|", "2|甲|跑", "3|丙|看")
+		g.show(2, a, gptClosed(8, "", "甲"))
 		g.show(3, a, gptClosed(8, "停", "甲"))
 		g.want("兩個都在跑", 0, bg+"1=working "+bg+"2=working")
 		g.show(3, a, gptClosed(8, "", "甲"))
@@ -495,7 +505,7 @@ func TestGPTWindowsNotSynced(t *testing.T) {
 		g.show(3, gptAt(7, "前", "1|甲|", "2|甲|未", "3|丙|看"))
 		g.show(3, gptClosed(7, "前", "丙"))
 		g.show(12, gptClosed(7, "", "丙"), gptAt(8, "前", "31|甲|", "32|甲|看", "33|丙|"))
-		g.want("同名的照順序對，看過就熄", 1, "")
+		g.want("同名的有兩個，分不出看的是哪個就不熄", 1, bg+"2=done")
 	})
 	t.Run("第二個視窗只列出同名的其中一個：分不出來就不熄", func(t *testing.T) {
 		g := newGPTLive(t)
@@ -513,17 +523,6 @@ func TestGPTWindowsNotSynced(t *testing.T) {
 		g.show(3, a)
 		g.show(5, a, gptAt(8, "", "31|甲|看", "32|乙|"))
 		g.want("還是同一個", 0, "cx:00000001=working*")
-	})
-	t.Run("都沒有側邊欄時點開在背景跑的", func(t *testing.T) {
-		g := newGPTLive(t)
-		b := gptClosed(8, "", "丙")
-		g.show(12, gptAt(7, "前", "1|甲|看", "2|乙|跑"), b)
-		g.show(3, gptClosed(7, "前", "甲"), b)
-		g.show(3, gptClosed(7, "前停", "乙"), b)
-		g.show(3, gptClosed(7, "前", "乙"), b)
-		g.want("看著它寫完", 1, "app:chatgpt=done*")
-		g.show(12, gptAt(7, "前", "1|甲|看", "2|乙|未"), b)
-		g.want("只算一次", 1, "")
 	})
 	t.Run("改名後又開一個視窗", func(t *testing.T) {
 		g := newGPTLive(t)

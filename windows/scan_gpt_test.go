@@ -50,7 +50,7 @@ func (r *scanRig) gpt(ms int64, stop, focused bool, rows ...string) {
 
 func (r *scanRig) gptWins(ms int64, focused bool, wins ...gptWin) {
 	r.now += ms
-	r.s.gptApp(r.s.gptPick(wins, r.now), focused, false, r.now)
+	r.s.gptScan(wins, focused, false, r.now)
 	r.s.sweep(r.now)
 }
 
@@ -266,7 +266,7 @@ func TestGPTUnreadable(t *testing.T) {
 	// 一開始就讀不到
 	r = newScanRig(t)
 	r.gptWins(0, true)
-	r.want("沒有視窗", gptAppKey, "待")
+	r.want("沒有視窗", gptAppKey, "沒有")
 }
 
 // 開兩個視窗：一個視窗的停止鈕不能算到另一個視窗的對話上
@@ -282,31 +282,43 @@ func TestGPTTwoWindows(t *testing.T) {
 		return newGPTWin(h, front, nodes)
 	}
 	r := newScanRig(t)
-	r.gptWins(0, true, win(7, true, false, "1|甲|看", "2|乙|跑"), win(8, false, true, "31|甲|", "32|乙|看跑"))
-	r.want("看著第一個視窗的甲", gptAppKey, "待")
-	r.want("乙在跑", gptB, "跑")
-	r.gptWins(1000, true, win(7, false, false, "1|甲|看", "2|乙|跑"), win(8, true, true, "31|甲|", "32|乙|看跑"))
-	r.want("換到第二個視窗：乙交給畫面上的", gptAppKey, "跑")
-	r.want("不會亮兩個", gptB, "沒有")
-	r.gptWins(1000, false, win(7, false, false, "1|甲|看", "2|乙|跑"), win(8, false, true, "31|甲|", "32|乙|看跑"))
-	r.want("都不在前景：沿用剛才那個", gptAppKey, "跑")
-	for i := 0; i < 3; i++ { // 前景是沒有內容的小視窗：不影響
-		r.gptWins(1000, false, win(7, false, false, "1|甲|看", "2|乙|跑"), win(8, false, true, "31|甲|", "32|乙|看跑"), gptWin{h: 9, front: true})
+	want := func(what, lights string) { // 在跑的、寫完的有哪些；* = 正在看
+		t.Helper()
+		got := ""
+		for _, it := range r.s.list() {
+			st := ""
+			if it.Gen {
+				st = "跑"
+			} else if it.FinishedAt != 0 {
+				st = "完"
+			}
+			if st != "" && it.Focused {
+				st += "*"
+			}
+			got += st
+		}
+		if got != lights {
+			t.Errorf("%s：%q（要 %q）", what, got, lights)
+		}
 	}
-	r.want("還是剛才那個", gptAppKey, "跑")
+	a, b := []string{"1|甲|看", "2|乙|跑"}, []string{"31|甲|", "32|乙|看跑"}
+	r.gptWins(0, true, win(7, true, false, a...), win(8, false, true, b...))
+	want("看著第一個視窗的甲，乙在跑", "跑")
+	r.gptWins(1000, true, win(7, false, false, a...), win(8, true, true, b...))
+	want("換到第二個視窗看乙", "跑*")
+	r.gptWins(1000, true, win(7, false, false, a...), win(8, false, true, b...))
+	want("App 在前景、兩個視窗都不是：沿用剛才看的", "跑*")
+	for i := 0; i < 3; i++ { // 前景是沒有內容的小視窗：不影響
+		r.gptWins(1000, true, win(7, false, false, a...), win(8, false, true, b...), gptWin{h: 9, front: true})
+	}
+	want("前景是小視窗", "跑*")
 	for i := 0; i < 3; i++ {
 		r.gptWins(1000, false, win(7, false, false, "1|甲|看", "2|乙|未"), win(8, false, false, "31|甲|", "32|乙|看未"))
 	}
-	r.want("寫完", gptAppKey, "完")
-	r.want("只算一次", gptB, "沒有")
-	if len(r.s.items) != 1 {
-		t.Errorf("多了：%v", r.s.list())
-	}
-	// 視窗關掉
-	r.gptWins(1000, false, win(8, false, false, "31|甲|", "32|乙|看"))
-	r.want("剩一個", gptAppKey, "完")
+	want("寫完只算一次", "完")
+	r.gptWins(1000, false, win(8, false, false, "31|甲|", "32|乙|看"), gptWin{h: 9})
 	if len(r.s.items) != 1 || r.s.gptMainWin != 8 {
-		t.Errorf("改看剩下的視窗：%d %v", r.s.gptMainWin, r.s.list())
+		t.Errorf("關掉一個，改看剩下的視窗：%d %v", r.s.gptMainWin, r.s.list())
 	}
 }
 

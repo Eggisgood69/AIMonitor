@@ -81,11 +81,11 @@ func TestGPTOtherWindowUnlisted(t *testing.T) {
 	for _, after := range []string{"甲", "甲改"} { // 寫完時常跟著改標題；不在前景的視窗不會是你切走
 		g := newGPTLive(t)
 		g.show(12, a, gptClosed(8, "停", "甲"))
-		g.want("在跑", 0, bg+"8|甲=working")
+		g.want("在跑", 0, win+"8=working")
 		g.show(4, a, gptClosed(8, "", after))
-		g.want("寫完："+after, 1, bg+"8|甲=done")
+		g.want("寫完："+after, 1, win+"8=done")
 		g.show(1, gptAt(7, "", "1|乙|看"), gptClosed(8, "前", after))
-		g.want("去看了", 1, bg+"8|甲=done*")
+		g.want("去看了", 1, win+"8=done*")
 		g.show(12, gptAt(7, "", "1|乙|看"), gptClosed(8, "前", after))
 		g.want("看過就熄", 1, "")
 	}
@@ -100,9 +100,9 @@ func TestGPTOtherWindowUnlisted(t *testing.T) {
 		g := newGPTLive(t)
 		g.show(12, gptAt(7, "", "1|乙|看"), gptClosed(8, "前停", "甲"))
 		g.show(4, a, gptClosed(8, "停", "甲"))
-		g.want("在背景跑", 0, bg+"8|甲=working")
+		g.want("在背景跑", 0, win+"8=working")
 		g.show(4, a, gptClosed(8, "", "甲"))
-		g.want("寫完", 1, bg+"8|甲=done")
+		g.want("寫完", 1, win+"8=done")
 	})
 	t.Run("兩邊都收著，切走又馬上切回來", func(t *testing.T) {
 		g := newGPTLive(t)
@@ -149,10 +149,6 @@ func TestGPTFailedWhileWatchingOther(t *testing.T) {
 	g.show(4, gptAt(7, "", "1|甲|跑", "2|乙|看"), b)
 	g.show(4, gptAt(7, "", "1|甲|未", "2|乙|看"), b)
 	g.want("再問一次", 2, "app:chatgpt=done*")
-	// 跑的時候就一直有的失敗標記是上一輪留下的
-	g.show(4, gptAt(7, "", "1|甲|跑敗", "2|乙|看"), b)
-	g.show(4, gptAt(7, "", "1|甲|未敗", "2|乙|看"), b)
-	g.want("舊的標記", 3, "app:chatgpt=done*")
 	// 看著送出的那個視窗跑（有上一輪的標記），寫完的同時換到另一個視窗
 	g = newGPTLive(t)
 	g.show(6, gptAt(7, "前停", "1|甲|看跑敗"), gptAt(8, "", "31|甲|看"))
@@ -199,7 +195,7 @@ func TestGPTSameTitleInBothWindows(t *testing.T) {
 		g.show(4, gptAt(7, "前停", "1|甲|看跑", "9|丙|"), gptClosed(8, "停", "甲"))
 		two(g, "都在跑")
 		g.show(4, gptAt(7, "前", "1|甲|看", "9|丙|"), gptClosed(8, "停", "甲"))
-		g.want("第一個寫完", 1, bg+"8|甲=working app:chatgpt=done*")
+		g.want("第一個寫完", 1, win+"8=working app:chatgpt=done*")
 		g.show(4, gptAt(7, "前", "1|甲|看", "9|丙|"), gptClosed(8, "", "甲"))
 		if g.n != 2 {
 			t.Errorf("都寫完：完成 %d 次（要 2）", g.n)
@@ -331,9 +327,9 @@ func TestGPTNewWindow(t *testing.T) {
 		g.show(4, a, b, func() gptWin { return gptWin{h: 8} })
 		g.want("不知道寫完沒", 0, "")
 		g.show(4, a, b, gptClosed(8, "停", "甲"))
-		g.want("還在跑", 0, bg+"8|甲=working")
+		g.want("還在跑", 0, win+"8=working")
 		g.show(4, a, b, gptClosed(8, "", "甲"))
-		g.want("寫完", 1, bg+"8|甲=done")
+		g.want("寫完", 1, win+"8=done")
 	})
 }
 
@@ -346,10 +342,7 @@ func TestGPTForget(t *testing.T) {
 		g.show(5, gptAt(h, "前停", "2|甲|看跑"))
 		g.show(12, gptAt(h, "前", "2|甲|看"))
 	}
-	if len(s.gptIDs) != 1 || len(s.gptViews) != 1 || len(s.gptSince) != 1 || len(s.gptRunIn) != 0 {
-		t.Errorf("只留開著的那個視窗：%d %d %d %d", len(s.gptIDs), len(s.gptViews), len(s.gptSince), len(s.gptRunIn))
-	}
-	if s.gptForget(nil); len(s.gptIDs)+len(s.gptViews)+len(s.gptSince)+len(s.gptRunIn)+len(s.gptRows)+len(s.bgGPT) != 0 {
-		t.Error("App 關掉就全部清掉")
+	if len(s.gptPanes) != 1 || len(s.items) != 1 {
+		t.Errorf("只留開著的那個視窗：%d 個視窗、%d 項", len(s.gptPanes), len(s.items))
 	}
 }

@@ -460,13 +460,13 @@ func chatgptUIConv(it Item) string {
 	if it.Conv != "" {
 		return "#" + it.Conv
 	}
-	if it.Key == "app:chatgpt" {
+	if !strings.HasPrefix(it.Key, gptBgKey) {
 		if it.View == "ChatGPT" { // 空白新對話的畫面標題：每個新對話都一樣，不能拿來認
 			return ""
 		}
 		return it.View
 	}
-	return strings.TrimPrefix(it.Key, "app:chatgpt:bg:")
+	return strings.TrimPrefix(it.Key, gptBgKey)
 }
 
 func (c *Codex) mergeLocked(list []Item) []Item {

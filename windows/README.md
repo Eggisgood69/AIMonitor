@@ -9,7 +9,8 @@
 | `main_windows.go` | 進入點、設定、序列埠連線（每個埠一條，runScreen）、指令（onCmd）、狀態 JSON（uiStatusJSON） |
 | `state.go` | 偵測結果 → 送給螢幕的 Frame（可跨平台測試） |
 | `scan.go` | 畫面偵測的規則：桌面 App（Claude / ChatGPT / Gemini）與 Claude for Sheets 的「停止」「允許」按鈕、側邊欄的背景對話 |
-| `scan_gpt.go` | ChatGPT App 側邊欄的規則：用每一列的編號認對話 |
+| `scan_gpt.go` | ChatGPT App 一個視窗的規則：用側邊欄每一列的編號認對話 |
+| `scan_gpt_wins.go` | ChatGPT App 開好幾個視窗：每個視窗各跑一份，同一個對話只留一個燈 |
 | `scan_windows.go`、`uia_windows.go` | 偵測程式（`AIMonitor.exe -scan`，另一個行程）：每秒用 UI Automation 讀一次畫面 |
 | `monmem*.go` | 偵測程式記憶體太多就重開 |
 | `ext.go` / `ext_windows.go` | 網頁版：收「AIMonitor 網頁偵測」擴充功能送來的分頁狀態（127.0.0.1:47322/ext） |

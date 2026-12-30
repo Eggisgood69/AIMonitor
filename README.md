@@ -2,7 +2,10 @@
 
 插在 USB 上的小圓螢幕，顯示 **Claude / ChatGPT / Gemini** 正在做什麼，以及額度用了多少。
 
-<p align="center"><img src="docs/images/states-v2.png" alt="各種狀態：需審核、生成中、完成、錯誤、待命、未連線" width="720"></p>
+<p align="center"><img src="docs/images/demo-v2.gif" alt="示範動畫：生成中、等你允許、完成、出錯" width="300"></p>
+
+> **English** — A small round USB display (ESP32) that shows what Claude, ChatGPT and Gemini are doing — generating, waiting for your approval, done or failed — plus how much of your usage limit is left.
+> Works with the desktop apps, the websites, Claude Code and Codex. Windows 10 / 11 only. The display is in English; the settings window and docs are in Traditional Chinese.
 
 | 外圈燈號 | 意思 |
 |---|---|

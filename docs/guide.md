@@ -4,6 +4,8 @@
 
 ## 螢幕怎麼看
 
+<p align="center"><img src="images/states-v2.png" alt="各種狀態：需審核、生成中、完成、錯誤、待命、未連線" width="720"></p>
+
 <p align="center"><img src="images/ais.png" alt="三家 AI：Claude 生成中、ChatGPT 需審核、Gemini 完成" width="720"></p>
 
 - **內圈與大數字**：5 小時額度用了幾 %，到提醒門檻（預設 90%）變紅；`WEEK` 是每週額度，最下面是重置倒數。沒有 5 小時額度的方案，大數字和內圈直接顯示每週額度，下面標 `WEEK`。
